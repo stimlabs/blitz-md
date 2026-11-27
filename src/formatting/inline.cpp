@@ -18,8 +18,7 @@ struct InlineOutput {
     std::vector<Star> stars;
     bool has_literal_star = false;
     bool after_soft_break = false;
-    bool has_underscore_marker = false;
-    bool use_source_markers = false;
+    std::size_t underscore_markers = 0;
 
     void write(std::string_view source, Star kind = Star::ordinary) {
         bytes.append(source);
@@ -42,6 +41,7 @@ struct InlineOutput {
 };
 
 void write_inlines(std::span<const Inline> children, InlineOutput& output,
+                   const std::vector<bool>& use_source_markers,
                    std::size_t parent = std::variant_npos) {
     for (const auto& child : children) {
         const bool strip_leading = output.after_soft_break;
@@ -59,17 +59,20 @@ void write_inlines(std::span<const Inline> children, InlineOutput& output,
                 }
             } else if constexpr (std::is_same_v<T, Emphasis> || std::is_same_v<T, StrongEmphasis>) {
                 constexpr auto size = std::is_same_v<T, Emphasis> ? 1 : 2;
-                const bool underscore = output.use_source_markers && node.source_marker == '_';
+                const bool nested = child.index() == parent;
+                bool underscore = false;
+                if (!nested && node.source_marker == '_') {
+                    const auto index = output.underscore_markers++;
+                    underscore = index < use_source_markers.size() && use_source_markers[index];
+                }
                 const auto marker = std::string_view(underscore ? "__" : "**", size);
                 const auto kind = underscore ? Star::ordinary : Star::delimiter;
-                output.has_underscore_marker |= node.source_marker == '_';
-                const bool nested = child.index() == parent;
                 if (!nested) {
                     output.write(marker, kind);
                 } else {
                     output.after_soft_break = strip_leading;
                 }
-                write_inlines(node.children, output, child.index());
+                write_inlines(node.children, output, use_source_markers, child.index());
                 if (!nested) {
                     output.write(marker, kind);
                 }
@@ -125,43 +128,39 @@ bool escape_conflicting_stars(InlineOutput& output) {
     std::vector<bool> is_text(output.bytes.size());
     mark_text(match_inline(output.bytes, arena), output.bytes, is_text);
 
-    InlineOutput escaped;
-    escaped.has_underscore_marker = output.has_underscore_marker;
-    bool changed = false;
-    for (std::size_t start = 0; start < output.bytes.size();) {
+    for (std::size_t start = 0; start < output.stars.size();) {
         if (output.stars[start] == Star::ordinary) {
-            const auto first = output.stars.begin() + start;
-            const auto next = std::find_if(first, output.stars.end(),
-                                           [](Star kind) { return kind != Star::ordinary; });
-            const auto size = static_cast<std::size_t>(next - first);
-            escaped.write(std::string_view(output.bytes).substr(start, size));
-            start += size;
+            ++start;
             continue;
         }
-        // A literal can also prevent a neighboring emitted marker from matching
-        // by making its run too long or changing its flanking characters.
+
+        // A literal can also prevent a neighboring marker from matching.
+        auto first_literal = output.stars.size();
+        auto consumed_literal = output.stars.size();
+        bool unmatched_marker = false;
         auto end = start;
-        bool conflict = false;
-        while (end < output.bytes.size() && output.stars[end] != Star::ordinary) {
-            conflict |= is_text[end] != (output.stars[end] == Star::literal);
-            ++end;
-        }
-        for (; start < end; ++start) {
-            const auto star = output.stars[start];
-            if (conflict && star == Star::literal) {
-                escaped.write("\\");
-                escaped.write("*");
-                changed = true;
+        for (; end < output.stars.size() && output.stars[end] != Star::ordinary; ++end) {
+            if (output.stars[end] == Star::literal) {
+                first_literal = std::min(first_literal, end);
+                if (!is_text[end]) {
+                    consumed_literal = std::min(consumed_literal, end);
+                }
             } else {
-                escaped.write("*", star);
-                escaped.has_literal_star |= star == Star::literal;
+                unmatched_marker |= is_text[end];
             }
         }
+
+        const auto escape = consumed_literal != output.stars.size() ? consumed_literal
+            : unmatched_marker ? first_literal : output.stars.size();
+        if (escape != output.stars.size()) {
+            output.bytes.insert(escape, 1, '\\');
+            output.stars[escape] = Star::ordinary;
+            output.stars.insert(output.stars.begin() + escape, Star::ordinary);
+            return true;
+        }
+        start = end;
     }
-    if (changed) {
-        output = std::move(escaped);
-    }
-    return changed;
+    return false;
 }
 
 void escape_literal_stars(InlineOutput& output) {
@@ -182,15 +181,35 @@ bool preserves_structure(std::span<const Inline> children, const std::string& by
 } // namespace
 
 void format_inline(std::span<const Inline> children, ByteOutput& output) {
-    InlineOutput candidate;
-    write_inlines(children, candidate);
-    escape_literal_stars(candidate);
-    // Touching delimiters can coalesce into a run with a different parse.
-    if (candidate.has_underscore_marker && !preserves_structure(children, candidate.bytes)) {
-        candidate = {};
-        candidate.use_source_markers = true;
-        write_inlines(children, candidate);
+    const auto render = [&](const std::vector<bool>& use_source_markers) {
+        InlineOutput candidate;
+        write_inlines(children, candidate, use_source_markers);
         escape_literal_stars(candidate);
+        return candidate;
+    };
+
+    auto candidate = render({});
+    // Touching delimiters can coalesce into a run with a different parse.
+    if (candidate.underscore_markers && !preserves_structure(children, candidate.bytes)) {
+        std::vector<bool> use_source_markers(candidate.underscore_markers, true);
+        candidate = render(use_source_markers);
+        bool changed;
+        do {
+            changed = false;
+            for (std::size_t i = 0; i < use_source_markers.size(); ++i) {
+                if (!use_source_markers[i]) {
+                    continue;
+                }
+                use_source_markers[i] = false;
+                auto trial = render(use_source_markers);
+                if (preserves_structure(children, trial.bytes)) {
+                    candidate = std::move(trial);
+                    changed = true;
+                } else {
+                    use_source_markers[i] = true;
+                }
+            }
+        } while (changed);
     }
     if (!candidate.bytes.empty()) {
         output.write(candidate.bytes);
