@@ -63,6 +63,11 @@ BLITZ_MD_TEST(document_equivalence_normalizes_only_asterisk_escapes) {
     const std::array<Inline, 1> escaped_star{Text{"a\\*b"}};
     equal(Paragraph{star}, Paragraph{escaped_star});
 
+    const std::array<Inline, 1> escaped_backslash{Text{R"(a\\*b)"}};
+    const std::array<Inline, 1> escaped_backslash_and_star{Text{R"(a\\\*b)"}};
+    unequal(Paragraph{escaped_backslash}, Paragraph{escaped_star}, "document.blocks[0].inlines[0]");
+    equal(Paragraph{escaped_backslash}, Paragraph{escaped_backslash_and_star});
+
     const std::array<Inline, 1> underscore{Text{"_"}};
     const std::array<Inline, 1> escaped_underscore{Text{"\\_"}};
     unequal(Paragraph{escaped_underscore}, Paragraph{underscore}, "document.blocks[0].inlines[0]");
@@ -107,6 +112,13 @@ BLITZ_MD_TEST(document_equivalence_accepts_closing_an_eof_fence) {
     equal(unterminated, closed);
     equal(closed, unterminated);
     unequal(unterminated, open, "document.blocks[0].literal.lines[0]");
+
+    const std::array<std::string_view, 2> multiline_open{"first\n", "second"};
+    const std::array<std::string_view, 2> multiline_closed{"first\n", "second\n"};
+    const std::array<std::string_view, 2> missing_earlier_ending{"first", "second"};
+    equal(CodeBlock{multiline_open, open.fence}, CodeBlock{multiline_closed, closed.fence});
+    unequal(CodeBlock{missing_earlier_ending, open.fence}, CodeBlock{multiline_closed, closed.fence},
+            "document.blocks[0].literal.lines[0]");
 
     const std::array<std::string_view, 1> extra_ending{"code\n\n"};
     unequal(unterminated, CodeBlock{extra_ending, closed.fence}, "document.blocks[0].literal.lines[0]");
