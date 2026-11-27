@@ -160,6 +160,19 @@ BLITZ_MD_TEST(document_equivalence_ignores_only_inserted_separators_between_same
     unequal(unordered, List{std::nullopt, false, items}, "document.blocks[0].tight");
 }
 
+BLITZ_MD_TEST(document_equivalence_detects_changed_link_and_image_targets) {
+    const std::array<Inline, 1> label{Text{"same label"}};
+    const std::array<std::string_view, 1> original{"(original.png)"};
+    const std::array<std::string_view, 1> changed{"(changed.png)"};
+    const std::array<Inline, 1> input_link{Link{label, original}};
+    const std::array<Inline, 1> output_link{Link{label, changed}};
+    const std::array<Inline, 1> input_image{Image{label, original}};
+    const std::array<Inline, 1> output_image{Image{label, changed}};
+
+    unequal(Paragraph{input_link}, Paragraph{output_link}, "document.blocks[0].inlines[0].target.lines[0]");
+    unequal(Paragraph{input_image}, Paragraph{output_image}, "document.blocks[0].inlines[0].target.lines[0]");
+}
+
 BLITZ_MD_TEST(document_equivalence_reports_the_first_nested_difference) {
     const std::array<Inline, 2> input_text{Text{"same "}, Text{"input"}};
     const std::array<Inline, 2> output_text{Text{"same "}, Text{"output"}};
