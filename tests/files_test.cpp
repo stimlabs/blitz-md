@@ -80,6 +80,39 @@ BLITZ_MD_TEST(discovery_keeps_first_alias_and_orders_paths) {
     }
 }
 
+#ifndef _WIN32
+BLITZ_MD_TEST(discovery_orders_original_path_spellings_with_repeated_separators) {
+    const TempDirectory temp;
+    const auto directory = temp.path / "docs";
+    const auto target = directory / "z.md";
+    const auto alias = directory / "b.md";
+    const auto other = directory / "a.md";
+    put_file(target);
+    put_file(other);
+    fs::create_symlink(target, alias);
+
+    auto repeated_target = directory;
+    repeated_target += "//z.md";
+    const fs::path explicit_arguments[]{target, alias, other, repeated_target};
+    const auto explicit_result = discover_markdown_files(explicit_arguments);
+    require(explicit_result.errors.empty() && explicit_result.paths.size() == 2,
+            "explicit aliases should be deduplicated");
+    require(explicit_result.paths[0].native() == repeated_target.native() &&
+                explicit_result.paths[1].native() == other.native(),
+            "explicit files should be ordered by their original spellings");
+
+    auto repeated_directory = temp.path;
+    repeated_directory += "//docs";
+    const fs::path scan_arguments[]{directory, repeated_directory};
+    const auto scan_result = discover_markdown_files(scan_arguments);
+    require(scan_result.errors.empty() && scan_result.paths.size() == 2,
+            "the directory should be scanned once");
+    require(scan_result.paths[0].native() == (repeated_directory / "a.md").native() &&
+                scan_result.paths[1].native() == (repeated_directory / "b.md").native(),
+            "the first directory prefix should preserve its repeated separators");
+}
+#endif
+
 BLITZ_MD_TEST(discovery_follows_directory_aliases_and_stops_at_cycles) {
     const TempDirectory temp;
     const auto original = temp.path / "a";

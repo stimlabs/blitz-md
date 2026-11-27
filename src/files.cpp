@@ -22,14 +22,14 @@ struct Candidate {
     bool directory;
 };
 
-using Candidates = std::multimap<std::string, Candidate>;
+using Candidates = std::multimap<fs::path::string_type, Candidate>;
 
 void enqueue(Candidates& pending, const fs::path& path, fs::file_status status) {
     const bool directory = fs::is_directory(status);
     if (directory || (fs::is_regular_file(status) && is_markdown(path))) {
         // Compare directories by the prefix their children will actually have.
-        const auto key = directory ? (path / "").generic_string() : path.generic_string();
-        pending.emplace(key, Candidate{path, directory});
+        const auto prefix = directory ? path / "" : path;
+        pending.emplace(prefix.native(), Candidate{path, directory});
     }
 }
 
@@ -110,12 +110,14 @@ FileDiscovery discover_markdown_files(std::span<const fs::path> arguments) {
         }
 
         for (fs::directory_iterator entry(path, error), end; entry != end; entry.increment(error)) {
+            // Keep the scan prefix's spelling when constructing child paths.
+            const auto child = path / entry->path().filename();
             std::error_code status_error;
             const auto status = entry->status(status_error);
             if (status_error) {
-                result.errors.push_back({entry->path(), status_error.message()});
+                result.errors.push_back({child, status_error.message()});
             } else {
-                enqueue(pending, entry->path(), status);
+                enqueue(pending, child, status);
             }
         }
         if (error) {
