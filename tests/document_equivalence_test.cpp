@@ -102,6 +102,17 @@ BLITZ_MD_TEST(document_equivalence_accepts_closing_an_eof_fence) {
     const CodeBlock closed{literal, CodeFence{"```", "cpp", "```"}};
     equal(open, closed);
 
+    const std::array<std::string_view, 1> unterminated_literal{"code"};
+    const CodeBlock unterminated{unterminated_literal, open.fence};
+    equal(unterminated, closed);
+    equal(closed, unterminated);
+    unequal(unterminated, open, "document.blocks[0].literal.lines[0]");
+
+    const std::array<std::string_view, 1> extra_ending{"code\n\n"};
+    unequal(unterminated, CodeBlock{extra_ending, closed.fence}, "document.blocks[0].literal.lines[0]");
+    unequal(open, CodeBlock{literal, CodeFence{"```", "cpp", "````"}},
+            "document.blocks[0].fence.closing");
+
     const std::array<Block, 2> input{open, ThematicBreak{}};
     const std::array<Block, 2> output{closed, ThematicBreak{}};
     require(difference(input, output) == "document.blocks[0].fence.closing",

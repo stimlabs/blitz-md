@@ -50,6 +50,20 @@ bool equal_source(std::string_view input, std::string_view output) {
     return input.empty() && output.empty();
 }
 
+bool equal_with_added_line_ending(std::string_view open, std::string_view closed) {
+    if (open.ends_with('\r') || open.ends_with('\n')) {
+        return false;
+    }
+    if (closed.ends_with("\r\n")) {
+        closed.remove_suffix(2);
+    } else if (closed.ends_with('\r') || closed.ends_with('\n')) {
+        closed.remove_suffix(1);
+    } else {
+        return false;
+    }
+    return equal_source(open, closed);
+}
+
 std::string indexed(const std::string& path, std::string_view field, std::size_t index) {
     return path + std::string(field) + '[' + std::to_string(index) + ']';
 }
@@ -70,13 +84,19 @@ Difference compare_sequence(std::span<const T> input, std::span<const T> output,
 }
 
 Difference compare_lines(std::span<const std::string_view> input,
-                         std::span<const std::string_view> output, const std::string& path) {
+                         std::span<const std::string_view> output, const std::string& path,
+                         bool input_open_at_eof = false, bool output_open_at_eof = false) {
     return compare_sequence(input, output, path, ".lines",
-        [](auto a, auto b, const auto& location) -> Difference {
-            if (!equal_source(a, b)) {
-                return location;
+        [&](const auto& a, const auto& b, const auto& location) -> Difference {
+            if (equal_source(a, b)) {
+                return std::nullopt;
             }
-            return std::nullopt;
+            if (&a == &input.back() && &b == &output.back() &&
+                ((input_open_at_eof && equal_with_added_line_ending(a, b)) ||
+                 (output_open_at_eof && equal_with_added_line_ending(b, a)))) {
+                return std::nullopt;
+            }
+            return location;
         });
 }
 
@@ -310,6 +330,8 @@ Difference compare_block(const Block& input, const Block& output, const std::str
             if (node.fence.has_value() != other.fence.has_value()) {
                 return path + ".fence";
             }
+            bool input_open_at_eof = false;
+            bool output_open_at_eof = false;
             if (node.fence) {
                 const auto& a = *node.fence;
                 const auto& b = *other.fence;
@@ -319,12 +341,17 @@ Difference compare_block(const Block& input, const Block& output, const std::str
                 if (!equal_source(a.info, b.info)) {
                     return path + ".fence.info";
                 }
+                if (at_eof && a.closing != b.closing) {
+                    input_open_at_eof = a.closing.empty() && equal_source(a.opening, b.closing);
+                    output_open_at_eof = b.closing.empty() && equal_source(b.opening, a.closing);
+                }
             }
-            if (auto difference = compare_lines(node.literal, other.literal, path + ".literal")) {
+            if (auto difference = compare_lines(node.literal, other.literal, path + ".literal",
+                                                input_open_at_eof, output_open_at_eof)) {
                 return difference;
             }
             if (node.fence && !equal_source(node.fence->closing, other.fence->closing) &&
-                !(at_eof && (node.fence->closing.empty() || other.fence->closing.empty()))) {
+                !input_open_at_eof && !output_open_at_eof) {
                 return path + ".fence.closing";
             }
             return std::nullopt;
