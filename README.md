@@ -1,0 +1,56 @@
+# Blitz-MD ⚡️
+
+A fast, opinionated Markdown formatter.
+
+100% vibed by our agents, in C++.
+
+## Commands
+
+- `blitz-md --check [PATH ...]` reports files that need formatting.
+- `blitz-md --write [PATH ...]` formats changed files in place.
+
+Pass exactly one of `--check` and `--write`. Pass files or directories as literal paths, and put `--` before paths that start with `-`. With no paths, Blitz-MD starts in the current directory (`.`).
+
+- Blitz-MD processes only `*.md` files, whether passed directly or found by recursively scanning directories, including files covered by ignore files. It ignores all other files.
+- It follows symlinks, and `--write` writes to the symlink's target. Each file is processed once, even when several paths lead to it, such as a file and a symlink to it. A directory that a symlink leads back to isn't scanned again.
+- It processes files in lexicographic order of their paths.
+- If a path doesn't exist, Blitz-MD reports it and exits before processing any file. An error on one file is reported, and the remaining files are still processed.
+
+### Output
+
+- `--check` prints each file that needs formatting to stdout, one path per line.
+- `--write` prints each file it rewrote to stdout, one path per line.
+- Errors go to stderr as `<path>: <message>`.
+- Files that are already formatted produce no output.
+
+### Exit codes
+
+| Code | Meaning                                                               |
+|------|-----------------------------------------------------------------------|
+| `0`  | All checked files are formatted, or `--write` completed successfully. |
+| `1`  | An error occurred. This takes precedence over any other exit code.    |
+| `2`  | `--check` found at least one file that needs formatting.              |
+
+## Formatting Rules
+
+- Use LF (`\n`) line endings and end each nonempty file with exactly one newline.
+- Normalize blank lines and strip trailing whitespace outside code blocks, HTML blocks, code spans, link titles, and inline HTML. Write hard line breaks with a trailing backslash.
+- Copy HTML blocks, inline HTML, autolinks, link reference definitions, backslash escapes, and entity references as written.
+- Keep each paragraph on one line, LaTeX-style. Preserve hard line breaks and line endings inside code spans, link titles, and inline HTML. After a line ending inside a code span, link title, or inline HTML, keep the next line's leading whitespace as written. After a hard break, keep it only where removing it would start a block, for example a line indented as `    # text` that would otherwise become a heading.
+- Use `#` headings, including for headings originally written with underlines. Put one space after the opening hashes, omit closing hashes, and separate headings from surrounding content with blank lines.
+- Use `***` for thematic breaks and separate them from surrounding content with blank lines. Unlike `---`, it can't be read as a heading underline when no blank line separates it from a paragraph, as in a tight list item.
+- Always write italics as `*text*` and bold as `**text**`. Merge italics directly inside italics into one level, so `_*text*_` becomes `*text*`, because `**text**` would read as bold. Merge bold directly inside bold the same way. Escape literal asterisks as `\*` wherever Markdown would interpret them as formatting.
+- Use `-` for unordered lists. Keep each ordered list’s starting number and count up from there. Align continuation lines and nested blocks with the first character of the parent item’s text. Keep each list tight or loose as CommonMark defines it, and give each list one style. A tight list has no blank lines between its items or between blocks within an item, even around headings, thematic breaks, and the `<!-- -->` separator. A loose list has one blank line between every pair of consecutive items, even where the source had none. Preserve block boundaries within each item, including blank lines that separate paragraphs. Separate two adjacent unordered lists, or two adjacent ordered lists, with a `<!-- -->` line so they stay separate lists.
+- Start each blockquote line with `> ` and use a bare `>` for blank lines within the quote.
+- Keep code blocks as written. Indented code stays indented. Fenced code keeps its fences, whether backticks or tildes, and its info string, the text after the opening fence such as `python title="app.py"`. When a fenced code block is still open at the end of the file, add a closing fence that matches the opening fence.
+- Apply inline formatting to pipe table cell contents. Preserve the surrounding table syntax and spacing.
+
+*Future extensions (GFM)*:
+
+- Pad table cells with spaces so column separators line up vertically.
+
+## References
+
+- [CommonMark Spec](https://spec.commonmark.org/0.31.2/) (version 0.31.2)
+- [GitHub Flavored Markdown Spec](https://github.github.com/gfm/) (version 0.29)
+

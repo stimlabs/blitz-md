@@ -1,0 +1,65 @@
+# Blitz-MD architecture
+
+## Source layout
+
+- `src/main.cpp` parses arguments, reports results, and determines the exit code.
+- `src/files.cpp` discovers Markdown files and handles reads and writes.
+- `src/matching/` contains the matching module, with block matching in `blocks.cpp` and inline matching in `inline.cpp`.
+- `src/document.hpp` defines the document model shared by the matcher and formatter.
+- `tests/` contains the test runner, the CommonMark corpus loader, and the tests.
+
+Each module except `main.cpp` declares its interface in a `.hpp` header next to its source file.
+
+## Processing and dependencies
+
+Once a file is read, matching and formatting run entirely in memory with no filesystem dependencies.
+
+Blitz-MD is written in C++20 and built with CMake, and its tests run through CTest. The formatter and its tests use only the C++ standard library. The tests therefore include their own small test runner and a minimal JSON reader for the corpus.
+
+## Matching and formatting
+
+The matcher identifies Markdown structure and captures the content needed to format it. The formatter applies the formatting rules to those findings and emits canonical Markdown through one byte output interface. That interface also writes the open containers' prefixes, `> ` and list indentation, before the first byte of each line. Every line therefore gets its prefix, including lines after a hard break or after a line ending inside a code span.
+
+- `--check` compares emitted bytes with the input as they are produced, without buffering a second document. It stops at the first mismatch and checks for leftover input when formatting ends.
+- `--write` collects emitted bytes in memory. The file is rewritten only if those bytes differ from the input.
+
+## Matching algorithm
+
+The first implementation uses CommonMark. It also recognizes GFM pipe tables so their cells can be formatted while preserving the surrounding table syntax and spacing. Table layout formatting is reserved for a future GFM extension.
+
+The block parser reads one line at a time, tracking open containers and the current block. It uses context to continue, start, or reclassify blocks. Fenced code is captured as literal text. HTML blocks and link reference definitions are captured as source lines. Blank lines can mark separate paragraphs within a list item, and the parser preserves those boundaries. It also records whether each list is tight or loose.
+
+The inline parser runs on paragraph, heading, and table cell content once its block structure is known. It recognizes escapes, entity references, code spans, links, autolinks, and inline HTML, resolves emphasis delimiters, and distinguishes soft and hard line breaks. Line endings inside code spans, link titles, and inline HTML belong to those nodes and are not breaks. It resolves reference links against the link reference definitions collected by the block parser. Together the parsers build the shared document model.
+
+## Document model
+
+`src/document.hpp` defines a `Document` as an ordered `std::span<const Block>`. Blocks and inline nodes are `std::variant` types with the following payloads. Source bytes are `std::string_view`s into the input.
+
+| Block                     | Payload                                                                                      |
+|---------------------------|----------------------------------------------------------------------------------------------|
+| Paragraph                 | Inline children                                                                              |
+| Heading                   | Level and inline children                                                                    |
+| Thematic break            | None                                                                                         |
+| Code block                | Literal code, the info string, and the fences as written, or none for indented code          |
+| Blockquote                | Child blocks                                                                                 |
+| List                      | Unordered or ordered with a starting number, tight or loose, and items with child blocks     |
+| Table                     | Inline children for each cell and source slices for the surrounding table syntax and spacing |
+| HTML block                | Source lines without container prefixes                                                      |
+| Link reference definition | Source lines without container prefixes                                                      |
+
+| Inline node                 | Payload                                                                                     |
+|-----------------------------|---------------------------------------------------------------------------------------------|
+| Text                        | Source bytes, including backslash escapes and entity references                             |
+| Emphasis or strong emphasis | Inline children                                                                             |
+| Code span                   | Literal code, including line endings                                                        |
+| Soft or hard break          | None. Each has its own tag.                                                                 |
+| Link or image               | Inline label and preserved target syntax                                                    |
+| Verbatim inline             | Source bytes of an autolink or inline HTML, for example `<https://example.com>` or `<span>` |
+
+Blockquotes and list items use the same block span type as the document. A one-line list is a list with one item containing one paragraph. Emphasis can hold other inline nodes, including nested emphasis. Child spans allow nesting at any depth while keeping node sizes fixed.
+
+Text keeps source bytes so the formatter copies escapes such as `\_` and entity references such as `&amp;` unchanged. Decoding them would require the formatter to re-escape every character that is special in its output context.
+
+Every line ending in a paragraph's content is followed by the next line's leading whitespace from the source, without container prefixes. This applies at breaks and inside code spans, link titles, and inline HTML. CommonMark treats a line indented four or more spaces inside a paragraph as text. Written without that whitespace, a line such as `    # bar` would start a heading. Inside code spans, link titles, and inline HTML, the whitespace is part of the node's content, so the formatter keeps it as written. After a hard break, the formatter keeps it only where removing it would start a block.
+
+The formatter derives marker spelling, indentation, blank lines, and the final newline from this structure. It also derives the `<!-- -->` separator between two adjacent lists of the same kind. CommonMark starts a new list when the bullet character or ordered delimiter changes, for example `- a` followed by `+ b`. The formatter writes one marker per kind, so without the separator those lists would merge into one.
