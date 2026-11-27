@@ -202,11 +202,13 @@ BLITZ_MD_TEST(inline_emphasis_escapes_only_conflicting_literal_asterisks) {
     check_inline(example(453), R"(foo **\***)", "TS");
     check_inline(example(470), R"(*foo **bar \*baz bim** bam*)", "E");
     check_inline("_a * b_ and *", "*a * b* and *", "ET");
+    check_inline("_a*_*", R"(*a\***)", "ET");
     check_inline(R"(_a\*_)", R"(*a\**)", "E");
 }
 
 
 BLITZ_MD_TEST(inline_emphasis_preserves_structure_when_asterisk_runs_collide) {
-    check_inline("*foo*_bar_", "*foo*_bar_", "EE");
+    check_inline("*foo*_bar_ and _baz_", "*foo*_bar_ and *baz*", "EETE");
+    check_inline("**_foo_ bar**", "***foo* bar**", "S");
     check_inline("**_foo_**", "**_foo_**", "S");
 }
