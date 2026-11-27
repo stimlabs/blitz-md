@@ -5,7 +5,11 @@ set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
+add_library(blitz-md-files STATIC src/files.cpp)
+target_include_directories(blitz-md-files PUBLIC src)
+
 add_executable(blitz-md src/main.cpp)
+target_link_libraries(blitz-md PRIVATE blitz-md-files)
 
 include(CTest)
 if(BUILD_TESTING)
@@ -13,6 +17,7 @@ if(BUILD_TESTING)
     file(GLOB_RECURSE test_sources CONFIGURE_DEPENDS "tests/*.cpp")
     list(REMOVE_ITEM test_sources "${runner_fixture}")
     add_executable(blitz-md-tests ${test_sources})
+    target_link_libraries(blitz-md-tests PRIVATE blitz-md-files)
     target_include_directories(blitz-md-tests PRIVATE tests)
     add_test(NAME blitz-md-tests COMMAND blitz-md-tests)
 
