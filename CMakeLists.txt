@@ -21,4 +21,16 @@ if(BUILD_TESTING)
         COMMAND "${CMAKE_COMMAND}"
             "-Drunner=$<TARGET_FILE:blitz-md-runner-fixture>"
             -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/check_runner.cmake")
+
+    add_test(NAME blitz-md-test-discovery
+        COMMAND "${CMAKE_COMMAND}"
+            "-Dsource_dir=${CMAKE_CURRENT_SOURCE_DIR}"
+            "-Dfixture_dir=${CMAKE_CURRENT_BINARY_DIR}/test-discovery"
+            "-Dgenerator=${CMAKE_GENERATOR}"
+            "-Dplatform=${CMAKE_GENERATOR_PLATFORM}"
+            "-Dtoolset=${CMAKE_GENERATOR_TOOLSET}"
+            "-Dcompiler=${CMAKE_CXX_COMPILER}"
+            "-Dconfig=$<CONFIG>"
+            "-Dctest=${CMAKE_CTEST_COMMAND}"
+            -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/check_discovery.cmake")
 endif()

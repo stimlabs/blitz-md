@@ -9,7 +9,7 @@ if(NOT result MATCHES "^[1-9][0-9]*$")
 endif()
 
 string(CONCAT expected
-    "test with a dynamically generated name: intentional failure\n"
+    "test with a literal name: intentional failure\n"
     "original mutable name: intentional failure after name mutation\n"
     "test after failure ran\n"
     "end-of-run hook ran\n"
