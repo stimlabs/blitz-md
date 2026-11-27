@@ -10,12 +10,14 @@ add_executable(blitz-md src/main.cpp)
 include(CTest)
 if(BUILD_TESTING)
     set(runner_fixture "${CMAKE_CURRENT_SOURCE_DIR}/tests/runner_fixture.cpp")
+    set(corpus_fixture "${CMAKE_CURRENT_SOURCE_DIR}/tests/corpus_fixture.cpp")
+    set(corpus_path "${CMAKE_CURRENT_SOURCE_DIR}/assets/spec-0-31-2.json")
     file(GLOB_RECURSE test_sources CONFIGURE_DEPENDS "tests/*.cpp")
-    list(REMOVE_ITEM test_sources "${runner_fixture}")
+    list(REMOVE_ITEM test_sources "${runner_fixture}" "${corpus_fixture}")
     add_executable(blitz-md-tests ${test_sources})
     target_include_directories(blitz-md-tests PRIVATE tests)
     target_compile_definitions(blitz-md-tests PRIVATE
-        BLITZ_MD_CORPUS_PATH="${CMAKE_CURRENT_SOURCE_DIR}/assets/spec-0-31-2.json")
+        BLITZ_MD_CORPUS_PATH="${corpus_path}")
     add_test(NAME blitz-md-tests COMMAND blitz-md-tests)
 
     add_executable(blitz-md-runner-fixture tests/test_runner.cpp "${runner_fixture}")
@@ -23,6 +25,18 @@ if(BUILD_TESTING)
         COMMAND "${CMAKE_COMMAND}"
             "-Drunner=$<TARGET_FILE:blitz-md-runner-fixture>"
             -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/check_runner.cmake")
+
+    set(corpus_fixture_dir "${CMAKE_CURRENT_BINARY_DIR}/corpus-fixture")
+    add_executable(blitz-md-corpus-fixture
+        tests/test_runner.cpp tests/commonmark_corpus.cpp "${corpus_fixture}")
+    target_compile_definitions(blitz-md-corpus-fixture PRIVATE
+        BLITZ_MD_CORPUS_PATH="${corpus_fixture_dir}/spec-0-31-2.json")
+    add_test(NAME blitz-md-corpus-integration
+        COMMAND "${CMAKE_COMMAND}"
+            "-Drunner=$<TARGET_FILE:blitz-md-corpus-fixture>"
+            "-Dfixture_dir=${corpus_fixture_dir}"
+            "-Dcorpus_path=${corpus_path}"
+            -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/check_corpus.cmake")
 
     add_test(NAME blitz-md-test-discovery
         COMMAND "${CMAKE_COMMAND}"
