@@ -2,7 +2,8 @@
 
 ## Source layout
 
-- `src/main.cpp` parses arguments, reports results, and determines the exit code.
+- `src/main.cpp` forwards arguments and streams to the CLI.
+- `src/cli.cpp` parses arguments, reports results, and determines the exit code.
 - `src/files.cpp` discovers Markdown files and handles reads and writes.
 - `src/matching/` contains the matching module, with block matching in `blocks.cpp` and inline matching in `inline.cpp`.
 - `src/document.hpp` defines the document model shared by the matcher and formatter.
@@ -13,6 +14,8 @@ Each module except `main.cpp` declares its interface in a `.hpp` header next to 
 ## Processing and dependencies
 
 Once a file is read, matching and formatting run entirely in memory with no filesystem dependencies.
+
+Until the formatter is connected, the executable uses an identity formatter. CLI tests inject a formatter that returns replacement bytes, and `--check` compares the complete strings.
 
 Blitz-MD is written in C++20 and built with CMake, and its tests run through CTest. The formatter and its tests use only the C++ standard library. The tests therefore include their own small test runner and a minimal JSON reader for the corpus.
 
