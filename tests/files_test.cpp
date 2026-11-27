@@ -9,6 +9,7 @@
 #include <sstream>
 #include <streambuf>
 #include <system_error>
+#include <vector>
 
 namespace {
 
@@ -262,7 +263,13 @@ BLITZ_MD_TEST(cli_is_quiet_for_clean_or_empty_scans) {
 
     put_file(temp.path / "clean.md", "formatted\n");
     for (const auto mode : {"--check", "--write"}) {
-        const auto clean = invoke_cli({mode, "."});
+        std::vector<std::string> inputs;
+        const auto clean = invoke_cli({mode, "."}, [&](std::string_view input) {
+            inputs.emplace_back(input);
+            return format_stub(input);
+        });
+        require(inputs == std::vector<std::string>{"formatted\n"},
+                "the formatter should receive the clean Markdown file exactly once in each mode");
         require(clean.code == 0 && clean.output.empty() && clean.errors.empty(),
                 "already formatted files should be silent");
     }
@@ -369,17 +376,18 @@ BLITZ_MD_TEST(cli_reports_only_successful_rewrites_when_a_write_fails) {
     const WorkingDirectory cwd(temp.path);
     put_file(temp.path / "a.md", "pending");
     put_file(temp.path / "b.md", "pending");
+    put_file(temp.path / "c.md", "pending");
     int calls = 0;
 
-    const auto result = invoke_cli({"--write", "a.md", "b.md"}, [&](auto input) {
+    const auto result = invoke_cli({"--write", "a.md", "b.md", "c.md"}, [&](auto input) {
         if (++calls == 1) {
             fs::remove("a.md");
             fs::create_directory("a.md");
         }
         return format_stub(input);
     });
-    require(result.code == 1 && result.output == "b.md\n",
-            "write should report successful rewrites even when another write fails");
+    require(result.code == 1 && result.output == "b.md\nc.md\n",
+            "write should report both successful rewrites even when another write fails");
     require(result.errors == "a.md: could not open file for writing\n",
             "write errors should include the path and message");
 }
