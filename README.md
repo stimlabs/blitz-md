@@ -15,6 +15,7 @@ Pass exactly one of `--check` and `--write`. Pass files or directories as litera
 - It follows symlinks, and `--write` writes to the symlink's target. Each file is processed once, even when several paths lead to it, such as a file and a symlink to it. A directory that a symlink leads back to isn't scanned again.
 - It processes files in lexicographic order of their paths.
 - If a path doesn't exist, Blitz-MD reports it and exits before processing any file. An error on one file is reported, and the remaining files are still processed.
+- A file that contains a NUL byte is an error and is left unchanged.
 
 ### Output
 
@@ -33,8 +34,11 @@ Pass exactly one of `--check` and `--write`. Pass files or directories as litera
 
 ## Formatting Rules
 
-- Use LF (`\n`) line endings and end each nonempty file with exactly one newline.
-- Normalize blank lines and strip trailing whitespace outside code blocks, HTML blocks, code spans, link titles, and inline HTML. Write hard line breaks with a trailing backslash.
+- Use LF (`\n`) line endings and remove a leading UTF-8 byte order mark.
+- Start the file without blank lines, separate consecutive blocks with exactly one blank line except within tight lists, and end each nonempty file with exactly one newline. A file containing only whitespace becomes empty.
+- Strip trailing whitespace outside code blocks, HTML blocks, code spans, link titles, and inline HTML. Write hard line breaks with a trailing backslash.
+- Keep tabs in content as written. Write indentation that marks block structure, such as container prefixes and the indentation of indented code, with spaces.
+- Copy YAML front matter as written. Front matter starts when the first line is exactly `---` and ends with the next line that is exactly `---` or `...`. Without a closing line, the file is formatted as plain Markdown.
 - Copy HTML blocks, inline HTML, autolinks, link reference definitions, backslash escapes, and entity references as written.
 - Keep each paragraph on one line, LaTeX-style. Preserve hard line breaks and line endings inside code spans, link titles, and inline HTML. After a line ending inside a code span, link title, or inline HTML, keep the next line's leading whitespace as written. After a hard break, keep it only where removing it would start a block, for example a line indented as `    # text` that would otherwise become a heading.
 - Use `#` headings, including for headings originally written with underlines. Put one space after the opening hashes, omit closing hashes, and separate headings from surrounding content with blank lines.
@@ -43,7 +47,7 @@ Pass exactly one of `--check` and `--write`. Pass files or directories as litera
 - Use `-` for unordered lists. Keep each ordered list’s starting number and count up from there. Align continuation lines and nested blocks with the first character of the parent item’s text. Keep each list tight or loose as CommonMark defines it, and give each list one style. A tight list has no blank lines between its items or between blocks within an item, even around headings, thematic breaks, and the `<!-- -->` separator. A loose list has one blank line between every pair of consecutive items, even where the source had none. Preserve block boundaries within each item, including blank lines that separate paragraphs. Separate two adjacent unordered lists, or two adjacent ordered lists, with a `<!-- -->` line so they stay separate lists.
 - Start each blockquote line with `> ` and use a bare `>` for blank lines within the quote.
 - Keep code blocks as written. Indented code stays indented. Fenced code keeps its fences, whether backticks or tildes, and its info string, the text after the opening fence such as `python title="app.py"`. When a fenced code block is still open at the end of the file, add a closing fence that matches the opening fence.
-- Apply inline formatting to pipe table cell contents. Preserve the surrounding table syntax and spacing.
+- Apply inline formatting to pipe table cell contents. Preserve the surrounding table syntax and spacing, except trailing whitespace at the end of each row. Tables start and end as GFM defines them, and can appear inside lists and blockquotes.
 
 *Future extensions (GFM)*:
 

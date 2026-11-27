@@ -25,7 +25,7 @@ The matcher identifies Markdown structure and captures the content needed to for
 
 ## Matching algorithm
 
-The first implementation uses CommonMark. It also recognizes GFM pipe tables so their cells can be formatted while preserving the surrounding table syntax and spacing. Table layout formatting is reserved for a future GFM extension.
+The first implementation uses CommonMark. It also recognizes YAML front matter at the start of the file, and GFM pipe tables so their cells can be formatted while preserving the surrounding table syntax and spacing. Table layout formatting is reserved for a future GFM extension.
 
 The block parser reads one line at a time, tracking open containers and the current block. It uses context to continue, start, or reclassify blocks. Fenced code is captured as literal text. HTML blocks and link reference definitions are captured as source lines. Blank lines can mark separate paragraphs within a list item, and the parser preserves those boundaries. It also records whether each list is tight or loose.
 
@@ -33,7 +33,9 @@ The inline parser runs on paragraph, heading, and table cell content once its bl
 
 ## Document model
 
-`src/document.hpp` defines a `Document` as an ordered `std::span<const Block>`. Blocks and inline nodes are `std::variant` types with the following payloads. Source bytes are `std::string_view`s into the input.
+`src/document.hpp` defines a `Document` that holds its top-level blocks as an ordered `std::span<const Block>`. Blocks and inline nodes are `std::variant` types with the following payloads. Source bytes are `std::string_view`s into the input.
+
+A `Document` owns the input bytes and a `std::pmr::monotonic_buffer_resource` arena. Child spans are allocated in the arena and source bytes point into the input, so no node owns anything on its own. Everything is released together when the file is done.
 
 | Block                     | Payload                                                                                      |
 |---------------------------|----------------------------------------------------------------------------------------------|
@@ -46,6 +48,7 @@ The inline parser runs on paragraph, heading, and table cell content once its bl
 | Table                     | Inline children for each cell and source slices for the surrounding table syntax and spacing |
 | HTML block                | Source lines without container prefixes                                                      |
 | Link reference definition | Source lines without container prefixes                                                      |
+| Front matter              | Source lines, including the opening and closing lines                                        |
 
 | Inline node                 | Payload                                                                                     |
 |-----------------------------|---------------------------------------------------------------------------------------------|
@@ -61,5 +64,7 @@ Blockquotes and list items use the same block span type as the document. A one-l
 Text keeps source bytes so the formatter copies escapes such as `\_` and entity references such as `&amp;` unchanged. Decoding them would require the formatter to re-escape every character that is special in its output context.
 
 Every line ending in a paragraph's content is followed by the next line's leading whitespace from the source, without container prefixes. This applies at breaks and inside code spans, link titles, and inline HTML. CommonMark treats a line indented four or more spaces inside a paragraph as text. Written without that whitespace, a line such as `    # bar` would start a heading. Inside code spans, link titles, and inline HTML, the whitespace is part of the node's content, so the formatter keeps it as written. After a hard break, the formatter keeps it only where removing it would start a block.
+
+Tabs count as tab stops every four columns when the matcher measures indentation. When a container prefix or code indentation uses only part of a tab, the matcher stores the remaining columns as spaces, as CommonMark specifies. All other tabs stay in the content as written. The formatter writes indentation that marks block structure with spaces.
 
 The formatter derives marker spelling, indentation, blank lines, and the final newline from this structure. It also derives the `<!-- -->` separator between two adjacent lists of the same kind. CommonMark starts a new list when the bullet character or ordered delimiter changes, for example `- a` followed by `+ b`. The formatter writes one marker per kind, so without the separator those lists would merge into one.
