@@ -19,6 +19,8 @@ if(BUILD_TESTING)
     add_executable(blitz-md-tests ${test_sources})
     target_link_libraries(blitz-md-tests PRIVATE blitz-md-files)
     target_include_directories(blitz-md-tests PRIVATE tests)
+    target_compile_definitions(blitz-md-tests PRIVATE
+        BLITZ_MD_CORPUS_PATH="${CMAKE_CURRENT_SOURCE_DIR}/assets/spec-0-31-2.json")
     add_test(NAME blitz-md-tests COMMAND blitz-md-tests)
 
     add_executable(blitz-md-runner-fixture tests/test_runner.cpp "${runner_fixture}")
