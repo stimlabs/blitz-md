@@ -11,7 +11,7 @@ namespace blitz_md::test {
 namespace {
 
 struct Test {
-    std::string_view name;
+    std::string name;
     Function function;
 };
 
@@ -37,7 +37,7 @@ bool run(std::string_view name, Function function) {
 } // namespace
 
 Registration::Registration(std::string_view name, Function function) {
-    registered_tests().push_back({name, function});
+    registered_tests().push_back({std::string(name), function});
 }
 
 void require(bool condition, std::string_view message) {
