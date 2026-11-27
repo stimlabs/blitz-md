@@ -7,6 +7,7 @@
 #include <initializer_list>
 #include <iterator>
 #include <sstream>
+#include <streambuf>
 #include <system_error>
 
 namespace {
@@ -212,6 +213,10 @@ std::string format_stub(std::string_view input) {
     return input == "pending" ? "formatted\n" : std::string(input);
 }
 
+class FlushFailingBuffer : public std::stringbuf {
+    int sync() override { return -1; }
+};
+
 struct CliResult {
     int code;
     std::string output;
@@ -266,23 +271,42 @@ BLITZ_MD_TEST(cli_is_quiet_for_clean_or_empty_scans) {
 BLITZ_MD_TEST(cli_checks_then_writes_a_pending_change) {
     const TempDirectory temp;
     const WorkingDirectory cwd(temp.path);
-    put_file(temp.path / "note.md", "pending");
+    put_file(temp.path / "note.md", "pending  \n");
+    const auto format = [](std::string_view) { return std::string("formatted\n"); };
 
-    const auto check = invoke_cli({"note.md", "--check"});
+    const auto check = invoke_cli({"note.md", "--check"}, format);
     require(check.code == 2 && check.output == "note.md\n" && check.errors.empty(),
             "check should report the pending change");
     {
         std::ifstream stream("note.md", std::ios::binary);
         const std::string bytes{std::istreambuf_iterator<char>{stream}, std::istreambuf_iterator<char>{}};
-        require(bytes == "pending", "check should leave the pending file unchanged");
+        require(bytes == "pending  \n", "check should leave the pending file unchanged");
     }
 
-    const auto write = invoke_cli({"--write", "note.md"});
+    const auto write = invoke_cli({"--write", "note.md"}, format);
     require(write.code == 0 && write.output == "note.md\n" && write.errors.empty(),
             "write should report a successful rewrite");
     std::ifstream stream("note.md", std::ios::binary);
     const std::string bytes{std::istreambuf_iterator<char>{stream}, std::istreambuf_iterator<char>{}};
     require(bytes == "formatted\n", "write should save the exact replacement bytes");
+}
+
+BLITZ_MD_TEST(cli_reports_stdout_failures_in_both_modes) {
+    const TempDirectory temp;
+    const WorkingDirectory cwd(temp.path);
+    put_file(temp.path / "note.md", "pending");
+
+    for (const auto mode : {"--check", "--write"}) {
+        const char* arguments[]{mode, "note.md"};
+        FlushFailingBuffer buffer;
+        std::ostream output(&buffer);
+        std::ostringstream errors;
+
+        const auto code = blitz_md::run_cli(arguments, output, errors, format_stub);
+        require(buffer.str() == "note.md\n", "the report should reach the buffer before flushing");
+        require(code == 1 && errors.str() == "blitz-md: could not write to stdout\n",
+                "a stdout flush failure should be reported and return exit code 1");
+    }
 }
 
 BLITZ_MD_TEST(cli_read_error_takes_precedence_over_pending_changes) {
