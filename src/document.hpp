@@ -30,10 +30,12 @@ struct Text {
 
 struct Emphasis {
     std::span<const Inline> children;
+    char source_marker = '*'; // Used when canonical markers would change the parse.
 };
 
 struct StrongEmphasis {
     std::span<const Inline> children;
+    char source_marker = '*'; // Used when canonical markers would change the parse.
 };
 
 // A multiline payload can retain line endings while omitting container prefixes.

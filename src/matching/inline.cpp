@@ -1,6 +1,8 @@
 #include "matching/inline.hpp"
+#include "matching/unicode_punctuation.hpp"
 
 #include <algorithm>
+#include <list>
 #include <memory>
 #include <optional>
 #include <type_traits>
@@ -259,11 +261,172 @@ bool ends_with_unescaped_backslash(string_view source) {
     return count % 2 != 0;
 }
 
+// Invalid UTF-8 bytes have no special delimiter properties.
+char32_t code_point(string_view source) {
+    if (source.empty()) {
+        return U' ';
+    }
+    const auto first = static_cast<unsigned char>(source.front());
+    if (first < 0x80) {
+        return first;
+    }
+    const std::size_t size = first < 0xc2 ? 0 : first < 0xe0 ? 2 :
+                             first < 0xf0 ? 3 : first <= 0xf4 ? 4 : 0;
+    if (size == 0 || source.size() < size) {
+        return 0xfffd;
+    }
+    char32_t value = first & (0x7f >> size);
+    for (std::size_t i = 1; i < size; ++i) {
+        const auto byte = static_cast<unsigned char>(source[i]);
+        if ((byte & 0xc0) != 0x80) {
+            return 0xfffd;
+        }
+        value = (value << 6) | (byte & 0x3f);
+    }
+    if ((size == 3 && value < 0x800) || (size == 4 && value < 0x10000) ||
+        (value >= 0xd800 && value <= 0xdfff) || value > 0x10ffff) {
+        return 0xfffd;
+    }
+    return value;
+}
+
+char32_t preceding_code_point(string_view source) {
+    if (source.empty()) {
+        return U' ';
+    }
+    auto start = source.size() - 1;
+    while (start > 0 && source.size() - start < 4 &&
+           (static_cast<unsigned char>(source[start]) & 0xc0) == 0x80) {
+        --start;
+    }
+    return code_point(source.substr(start));
+}
+
+bool delimiter_space(char32_t value) {
+    return value == U' ' || value == U'\t' || value == U'\r' ||
+           value == U'\n' || value == U'\f' || value == 0x00a0 ||
+           value == 0x1680 || (value >= 0x2000 && value <= 0x200a) ||
+           value == 0x202f || value == 0x205f || value == 0x3000;
+}
+
+bool delimiter_punctuation(char32_t value) {
+    if (value < 0x80) {
+        return punctuation(static_cast<char>(value));
+    }
+    const auto range = std::ranges::lower_bound(detail::unicode_punctuation, value, {},
+                                                &detail::CodePointRange::last);
+    return range != std::end(detail::unicode_punctuation) && value >= range->first;
+}
+
+using InlineList = std::list<Inline>;
+
+struct Delimiter {
+    InlineList::iterator text;
+    char marker;
+    std::size_t original_length;
+    std::size_t position;
+    bool opens;
+    bool closes;
+};
+
+Delimiter delimiter_at(InlineList::iterator text, string_view content,
+                       std::size_t start, std::size_t size) {
+    const auto before = preceding_code_point(content.substr(0, start));
+    const auto after = code_point(content.substr(start + size));
+    const bool before_space = delimiter_space(before);
+    const bool after_space = delimiter_space(after);
+    const bool before_punct = delimiter_punctuation(before);
+    const bool after_punct = delimiter_punctuation(after);
+    const bool left = !after_space && (!after_punct || before_space || before_punct);
+    const bool right = !before_space && (!before_punct || after_space || after_punct);
+    const auto marker = content[start];
+    return {text, marker, size, start, left && (marker == '*' || !right || before_punct),
+            right && (marker == '*' || !left || after_punct)};
+}
+
+void append_node(std::vector<Inline>& nodes, const Inline& node) {
+    if (!nodes.empty()) {
+        auto* previous = std::get_if<Text>(&nodes.back());
+        const auto* current = std::get_if<Text>(&node);
+        if (previous && current &&
+            previous->source.data() + previous->source.size() == current->source.data()) {
+            previous->source = {previous->source.data(),
+                                previous->source.size() + current->source.size()};
+            return;
+        }
+    }
+    nodes.push_back(node);
+}
+
+void resolve_emphasis(InlineList& nodes, std::list<Delimiter>& delimiters,
+                      std::pmr::monotonic_buffer_resource& arena) {
+    // A failed search bounds subsequent searches for the same closer class.
+    std::size_t opener_floor[2][2][3]{};
+    for (auto closer = delimiters.begin(); closer != delimiters.end();) {
+        if (!closer->closes) {
+            ++closer;
+            continue;
+        }
+        auto& floor = opener_floor[closer->marker == '_'][closer->opens][closer->original_length % 3];
+        auto opener = closer;
+        bool found = false;
+        while (opener != delimiters.begin()) {
+            --opener;
+            if (opener->position < floor) {
+                break;
+            }
+            const auto open_mod = opener->original_length % 3;
+            const auto close_mod = closer->original_length % 3;
+            const bool blocked = (closer->opens || opener->closes) &&
+                                 open_mod != 0 && (open_mod + close_mod) == 3;
+            if (opener->marker == closer->marker && opener->opens && !blocked) {
+                found = true;
+                break;
+            }
+        }
+        if (!found) {
+            floor = closer->position;
+            if (!closer->opens) {
+                closer = delimiters.erase(closer);
+            } else {
+                ++closer;
+            }
+            continue;
+        }
+
+        auto& opening = std::get<Text>(*opener->text).source;
+        auto& closing = std::get<Text>(*closer->text).source;
+        const std::size_t used = opening.size() >= 2 && closing.size() >= 2 ? 2 : 1;
+        opening.remove_suffix(used);
+        closing.remove_prefix(used);
+
+        const auto first_child = std::next(opener->text);
+        std::vector<Inline> children;
+        for (auto child = first_child; child != closer->text; ++child) {
+            append_node(children, *child);
+        }
+        const auto span = store(children, arena);
+        nodes.erase(first_child, closer->text);
+        nodes.insert(closer->text, used == 2 ? Inline{StrongEmphasis{span, opener->marker}}
+                                             : Inline{Emphasis{span, opener->marker}});
+        delimiters.erase(std::next(opener), closer);
+        if (opening.empty()) {
+            nodes.erase(opener->text);
+            delimiters.erase(opener);
+        }
+        if (closing.empty()) {
+            nodes.erase(closer->text);
+            closer = delimiters.erase(closer);
+        }
+    }
+}
+
 } // namespace
 
 std::span<const Inline> match_inline(string_view content,
                                      std::pmr::monotonic_buffer_resource& arena) {
-    std::vector<Inline> nodes;
+    InlineList nodes;
+    std::list<Delimiter> delimiters;
     std::optional<TickRuns> tick_runs;
     HtmlClosers html_closers;
     std::size_t text_start = 0;
@@ -297,6 +460,13 @@ std::span<const Inline> match_inline(string_view content,
             } else {
                 pos += punctuation(tail[1]) ? 2 : 1;
             }
+        } else if (tail.starts_with('*') || tail.starts_with('_')) {
+            const auto size = std::min(tail.size(), tail.find_first_not_of(tail.front()));
+            flush_text(pos);
+            nodes.emplace_back(Text{tail.substr(0, size)});
+            delimiters.push_back(delimiter_at(std::prev(nodes.end()), content, pos, size));
+            pos += size;
+            text_start = pos;
         } else if (tail.starts_with(backtick)) {
             const auto size = tick_run(tail);
             const auto literal_start = pos + size;
@@ -334,7 +504,12 @@ std::span<const Inline> match_inline(string_view content,
 
     const auto end = content.find_last_not_of(" \t");
     flush_text(end == string_view::npos ? 0 : end + 1);
-    return store(nodes, arena);
+    resolve_emphasis(nodes, delimiters, arena);
+    std::vector<Inline> result;
+    for (const auto& node : nodes) {
+        append_node(result, node);
+    }
+    return store(result, arena);
 }
 
 } // namespace blitz_md
