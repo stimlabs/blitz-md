@@ -271,12 +271,8 @@ std::span<const Inline> match_inline(string_view content,
             text_start = pos;
         } else if (tail.starts_with('\\') && tail.size() > 1) {
             if (const auto size = line_ending_size(tail.substr(1))) {
-                // A space can separate the marker from a literal backslash.
-                const auto text = content.substr(text_start, pos - text_start);
-                const bool separate = text.ends_with(' ') &&
-                    ends_with_unescaped_backslash(text.substr(0, text.size() - 1));
-                flush_text(pos - separate);
-                nodes.emplace_back(HardBreak{separate});
+                flush_text(pos);
+                nodes.emplace_back(HardBreak{});
                 pos += 1 + size;
                 text_start = pos;
             } else {

@@ -16,7 +16,8 @@ std::string format(std::span<const Inline> nodes) {
     return output.bytes();
 }
 
-void check_inline(std::string_view source, std::string_view expected, std::string_view kinds) {
+void check_inline(std::string_view source, std::string_view expected, std::string_view kinds,
+                  std::string_view expected_text_before_hard_break = {}) {
     Document input{std::string(source)};
     const auto children = match_inline(input.input, input.arena);
     const Block before = Paragraph{children};
@@ -34,6 +35,13 @@ void check_inline(std::string_view source, std::string_view expected, std::strin
     require(output.input == expected, "unexpected formatted bytes: " + output.input);
 
     const auto rematched = match_inline(output.input, output.arena);
+    if (!expected_text_before_hard_break.empty()) {
+        require(rematched.size() >= 2 && std::holds_alternative<HardBreak>(rematched[1]),
+                "expected a hard break after the first text node");
+        const auto* text = std::get_if<Text>(&rematched.front());
+        require(text && text->source == expected_text_before_hard_break,
+                "unexpected text before the hard break");
+    }
     const Block after = Paragraph{rematched};
     output.blocks = std::span(&after, 1);
     const auto mismatch = document_difference(input, output);
@@ -119,7 +127,10 @@ BLITZ_MD_TEST(inline_breaks_format_with_contextual_whitespace) {
     }
     check_inline("a\t \r\n \tb\t\r c  \r\n\t d \t", "a b c\\\n\t d", "TsTsThT");
     check_inline("a\\\\\r\nb", "a\\\\ b", "TsT");
-    check_inline("a\\  \nb", "a\\ \\\nb", "ThT");
+    check_inline(R"(a\  )" "\nb", R"(a\\\)" "\nb", "ThT", R"(a\\)");
+    check_inline(R"(a\\  )" "\r\nb", R"(a\\\)" "\nb", "ThT", R"(a\\)");
+    check_inline(R"(a\ )" "\n" R"(\)" "\nb", R"(a\ \)" "\nb", "TshT", R"(a\ )");
+    check_inline(R"(a\ \)" "\nb", R"(a\ \)" "\nb", "ThT", R"(a\ )");
     check_inline(example(644), "foo\\", "T");
     check_inline(example(645), "foo", "T");
     check_inline(" \t", "", "");

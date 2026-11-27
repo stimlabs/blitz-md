@@ -25,8 +25,8 @@ void format_inline(std::span<const Inline> children, ByteOutput& output) {
             } else if constexpr (std::is_same_v<T, SoftBreak>) {
                 output.write(" ");
             } else if constexpr (std::is_same_v<T, HardBreak>) {
-                if (node.separate_marker) {
-                    output.write(" ");
+                if (node.escape_preceding_backslash) {
+                    output.write("\\");
                 }
                 output.write("\\\n");
             } else if constexpr (std::is_same_v<T, CodeSpan>) {

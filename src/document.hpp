@@ -44,7 +44,7 @@ struct CodeSpan {
 
 struct SoftBreak {};
 struct HardBreak {
-    bool separate_marker = false; // Keep the marker clear of a literal backslash.
+    bool escape_preceding_backslash = false; // A space-spelled break follows a literal backslash.
 };
 
 struct Link {

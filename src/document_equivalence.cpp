@@ -156,6 +156,12 @@ TextRun read_text(const std::vector<InlinePart>& parts, std::size_t start, bool 
             soft_break_end = run.bytes.size();
             strip_leading = true;
         } else {
+            if (const auto* hard = std::get_if<HardBreak>(&node);
+                hard && hard->escape_preceding_backslash) {
+                // Compare the literal backslash in its escaped form before the marker.
+                run.bytes += '\\';
+                run.origins.push_back(run.next);
+            }
             break;
         }
     }
