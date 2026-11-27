@@ -152,3 +152,61 @@ BLITZ_MD_TEST(inline_breaks_format_with_contextual_whitespace) {
     check_inline(" \t", "", "");
     check_inline("", "", "");
 }
+
+BLITZ_MD_TEST(inline_emphasis_uses_commonmark_delimiter_runs) {
+    for (const int number : {351, 352, 353, 358, 359, 360, 361, 362, 363, 365, 366,
+                             368, 374, 375, 379, 380, 383, 385, 386, 387, 388, 400,
+                             401, 420, 421, 434, 435, 436, 439, 448, 451}) {
+        const auto source = example(number);
+        check_inline(source, source, "T");
+    }
+    check_inline("*€*charlie.", "*€*charlie.", "T");
+    check_inline("«_слово_»", "«*слово*»", "TET");
+    check_inline(example(357), "*foo bar*", "E");
+    check_inline(example(382), "**foo bar**", "S");
+    check_inline(example(405), "*foo bar*", "E");
+    check_inline(example(406), "*foo **bar** baz*", "E");
+    check_inline(example(411), "*foo**bar**baz*", "E");
+    check_inline(example(412), "*foo**bar*", "E");
+    check_inline(example(418), "*foo **bar *baz* bim** bop*", "E");
+    check_inline(example(424), "**foo *bar* baz**", "S");
+    check_inline(example(430), "***foo* bar**", "S");
+    check_inline(example(469), "*foo _bar* baz_", "ET");
+    check_inline(example(478), "*a `*`*", "E");
+    check_inline(example(479), "*a `_`*", "E");
+    check_inline("_a <i title=\"*\">b</i>_", "*a <i title=\"*\">b</i>*", "E");
+}
+
+BLITZ_MD_TEST(inline_emphasis_merges_directly_nested_nodes_of_the_same_kind) {
+    check_inline(example(369), "*(foo)*", "E");
+    check_inline(example(389), "**foo, bar, baz**", "S");
+    check_inline(example(407), "*foo bar baz*", "E");
+    check_inline(example(408), "*foo bar*", "E");
+    check_inline(example(409), "*foo bar*", "E");
+    for (const int number : {461, 463}) {
+        check_inline(example(number), "*foo*", "E");
+    }
+    for (const int number : {464, 465, 466}) {
+        check_inline(example(number), "**foo**", "S");
+    }
+    check_inline(example(468), "***foo***", "E");
+    check_inline(example(417), "foo**bar*****baz", "TST");
+}
+
+BLITZ_MD_TEST(inline_emphasis_escapes_only_conflicting_literal_asterisks) {
+    check_inline(example(437), example(437), "TE");
+    check_inline(example(440), example(440), "TS");
+    check_inline(example(442), "**foo*", "TE");
+    check_inline(example(443), "*foo**", "ET");
+    check_inline(example(450), R"(foo *\**)", "TE");
+    check_inline(example(453), R"(foo **\***)", "TS");
+    check_inline(example(470), R"(*foo **bar \*baz bim** bam*)", "E");
+    check_inline("_a * b_ and *", "*a * b* and *", "ET");
+    check_inline(R"(_a\*_)", R"(*a\**)", "E");
+}
+
+
+BLITZ_MD_TEST(inline_emphasis_preserves_structure_when_asterisk_runs_collide) {
+    check_inline("*foo*_bar_", "*foo*_bar_", "EE");
+    check_inline("**_foo_**", "**_foo_**", "S");
+}
