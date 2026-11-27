@@ -11,8 +11,9 @@ BLITZ_MD_TEST(require_reports_failed_condition) {
     try {
         require(false, "example failure");
     } catch (const std::runtime_error& error) {
-        require(std::string_view(error.what()) == "example failure",
-                "require must preserve the failure message");
+        if (std::string_view(error.what()) != "example failure") {
+            throw std::runtime_error("require must preserve the failure message");
+        }
         return;
     }
 
