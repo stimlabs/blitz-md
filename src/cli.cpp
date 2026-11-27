@@ -67,6 +67,11 @@ int run_cli(std::span<const char* const> arguments, std::ostream& output,
         output << path.string() << '\n';
     }
     report_errors(errors, processing.errors);
+    output.flush();
+    if (!output) {
+        errors << "blitz-md: could not write to stdout\n";
+        return 1;
+    }
     if (!discovery.errors.empty() || !processing.errors.empty()) {
         return 1;
     }
