@@ -114,6 +114,22 @@ BLITZ_MD_TEST(inline_autolinks_and_html_are_verbatim) {
     check_inline("x <!--> <!---> y", "x <!--> <!---> y", "TVTVT");
 }
 
+BLITZ_MD_TEST(inline_delimited_html_handles_repeated_openers) {
+    constexpr std::string_view closed = "<!-- a --><!-- b --><? a ?><? b ?>"
+                                        "<![CDATA[a]]><![CDATA[b]]><!A a><!B b>";
+    check_inline(closed, closed, "VVVVVVVV");
+
+    constexpr std::string_view mixed = "x <!-- a <!-- b --> <!-- c <!-- d";
+    check_inline(mixed, mixed, "TVT");
+
+    std::string unclosed;
+    for (int i = 0; i < 1024; ++i) {
+        unclosed += "<!-- <? <![CDATA[ <!A ";
+    }
+    unclosed += "end";
+    check_inline(unclosed, unclosed, "T");
+}
+
 BLITZ_MD_TEST(inline_breaks_format_with_contextual_whitespace) {
     check_inline(example(16), "foo\\\nbar", "ThT");
     for (const int number : {633, 634, 635}) {

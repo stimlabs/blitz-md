@@ -164,25 +164,43 @@ std::size_t autolink_size(string_view source) {
     return email_address(content) ? end + 1 : 0;
 }
 
-std::size_t verbatim_size(string_view source) {
+struct HtmlClosers {
+    std::size_t comment = 0;
+    std::size_t instruction = 0;
+    std::size_t cdata = 0;
+    std::size_t declaration = 0;
+};
+
+std::size_t delimited_html_size(string_view content, std::size_t start,
+                                std::size_t opening_size, string_view closing,
+                                std::size_t& next_closer) {
+    const auto search_start = start + opening_size;
+    // Once a search reaches the end, later openers cannot have a closer either.
+    if (next_closer < search_start) {
+        next_closer = content.find(closing, search_start);
+    }
+    return next_closer == string_view::npos ? 0 : next_closer + closing.size() - start;
+}
+
+std::size_t verbatim_size(string_view content, std::size_t start, HtmlClosers& closers) {
+    const auto source = content.substr(start);
     if (source.starts_with("<!-->")) {
         return 5;
     }
     if (source.starts_with("<!--->")) {
         return 6;
     }
-    constexpr std::pair<string_view, string_view> delimiters[] = {
-        {"<!--", "-->"}, {"<?", "?>"}, {"<![CDATA[", "]]>"}
-    };
-    for (const auto& [opening, closing] : delimiters) {
-        if (source.starts_with(opening)) {
-            const auto end = source.find(closing, opening.size());
-            return end == string_view::npos ? 0 : end + closing.size();
-        }
+    if (source.starts_with("<!--")) {
+        return delimited_html_size(content, start, 4, "-->", closers.comment);
+    }
+    if (source.starts_with("<?")) {
+        return delimited_html_size(content, start, 2, "?>", closers.instruction);
+    }
+    if (source.starts_with("<![CDATA[")) {
+        return delimited_html_size(content, start, 9, "]]>", closers.cdata);
     }
     if (source.starts_with("<!") && source.size() > 2 && alpha(source[2])) {
-        const auto end = source.find('>', 3);
-        return end == string_view::npos ? 0 : end + 1;
+        return delimited_html_size(content, start, 3, ">", closers.declaration);
     }
     if (const auto size = autolink_size(source)) {
         return size;
@@ -247,6 +265,7 @@ std::span<const Inline> match_inline(string_view content,
                                      std::pmr::monotonic_buffer_resource& arena) {
     std::vector<Inline> nodes;
     std::optional<TickRuns> tick_runs;
+    HtmlClosers html_closers;
     std::size_t text_start = 0;
     const auto flush_text = [&](std::size_t end) {
         if (end > text_start) {
@@ -300,7 +319,7 @@ std::span<const Inline> match_inline(string_view content,
             }
             pos = literal_start;
         } else if (tail.starts_with('<')) {
-            if (const auto size = verbatim_size(tail)) {
+            if (const auto size = verbatim_size(content, pos, html_closers)) {
                 flush_text(pos);
                 nodes.emplace_back(VerbatimInline{source_lines(tail.substr(0, size), arena)});
                 pos += size;
