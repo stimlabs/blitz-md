@@ -1,9 +1,12 @@
+#include "cli.hpp"
 #include "files.hpp"
 #include "test_runner.hpp"
 
 #include <chrono>
 #include <fstream>
+#include <initializer_list>
 #include <iterator>
+#include <sstream>
 #include <system_error>
 
 namespace {
@@ -201,4 +204,179 @@ BLITZ_MD_TEST(write_errors_are_reported_and_processing_continues) {
             "the write failure should be reported");
     require(result.written == std::vector{valid} && fs::file_size(valid) == 0,
             "processing should continue and support writing empty content");
+}
+
+namespace {
+
+std::string format_stub(std::string_view input) {
+    return input == "pending" ? "formatted\n" : std::string(input);
+}
+
+struct CliResult {
+    int code;
+    std::string output;
+    std::string errors;
+};
+
+CliResult invoke_cli(std::initializer_list<const char*> arguments,
+                     const blitz_md::Formatter& format = format_stub) {
+    std::ostringstream output;
+    std::ostringstream errors;
+    const auto code = blitz_md::run_cli({arguments.begin(), arguments.size()}, output, errors, format);
+    return {code, output.str(), errors.str()};
+}
+
+class WorkingDirectory {
+public:
+    explicit WorkingDirectory(const fs::path& path) : previous_(fs::current_path()) {
+        fs::current_path(path);
+    }
+
+    ~WorkingDirectory() {
+        std::error_code error;
+        fs::current_path(previous_, error);
+    }
+
+    WorkingDirectory(const WorkingDirectory&) = delete;
+    WorkingDirectory& operator=(const WorkingDirectory&) = delete;
+
+private:
+    const fs::path previous_;
+};
+
+} // namespace
+
+BLITZ_MD_TEST(cli_is_quiet_for_clean_or_empty_scans) {
+    const TempDirectory temp;
+    const WorkingDirectory cwd(temp.path);
+    put_file(temp.path / "ignored.txt", "pending");
+
+    const auto empty = invoke_cli({"--check", "."});
+    require(empty.code == 0 && empty.output.empty() && empty.errors.empty(),
+            "a scan without Markdown should succeed quietly");
+
+    put_file(temp.path / "clean.md", "formatted\n");
+    for (const auto mode : {"--check", "--write"}) {
+        const auto clean = invoke_cli({mode, "."});
+        require(clean.code == 0 && clean.output.empty() && clean.errors.empty(),
+                "already formatted files should be silent");
+    }
+}
+
+BLITZ_MD_TEST(cli_checks_then_writes_a_pending_change) {
+    const TempDirectory temp;
+    const WorkingDirectory cwd(temp.path);
+    put_file(temp.path / "note.md", "pending");
+
+    const auto check = invoke_cli({"note.md", "--check"});
+    require(check.code == 2 && check.output == "note.md\n" && check.errors.empty(),
+            "check should report the pending change");
+    {
+        std::ifstream stream("note.md", std::ios::binary);
+        const std::string bytes{std::istreambuf_iterator<char>{stream}, std::istreambuf_iterator<char>{}};
+        require(bytes == "pending", "check should leave the pending file unchanged");
+    }
+
+    const auto write = invoke_cli({"--write", "note.md"});
+    require(write.code == 0 && write.output == "note.md\n" && write.errors.empty(),
+            "write should report a successful rewrite");
+    std::ifstream stream("note.md", std::ios::binary);
+    const std::string bytes{std::istreambuf_iterator<char>{stream}, std::istreambuf_iterator<char>{}};
+    require(bytes == "formatted\n", "write should save the exact replacement bytes");
+}
+
+BLITZ_MD_TEST(cli_read_error_takes_precedence_over_pending_changes) {
+    const TempDirectory temp;
+    const WorkingDirectory cwd(temp.path);
+    put_file(temp.path / "a.md", "pending");
+    put_file(temp.path / "b.md", "pending");
+    put_file(temp.path / "c.md", "pending");
+    int calls = 0;
+
+    const auto check = invoke_cli({"--check", "c.md", "b.md", "a.md"}, [&](auto input) {
+        if (++calls == 1) {
+            fs::remove("b.md");
+        }
+        return format_stub(input);
+    });
+    require(check.code == 1 && check.output == "a.md\nc.md\n",
+            "an I/O failure should take precedence and other files should still be checked");
+    require(check.errors == "b.md: could not open file for reading\n",
+            "read errors should include the path and message");
+}
+
+BLITZ_MD_TEST(cli_rejects_invalid_arguments_before_processing) {
+    const TempDirectory temp;
+    const WorkingDirectory cwd(temp.path);
+    put_file(temp.path / "note.md", "pending");
+    const auto unexpected_format = [](std::string_view) {
+        require(false, "usage errors should prevent formatting");
+        return std::string{};
+    };
+    const std::initializer_list<const char*> cases[]{
+        {"--check", "note.md", "--write"},
+        {"note.md"},
+        {"--check", "note.md", "--unknown"},
+        {"--check", "--check", "note.md"},
+    };
+
+    for (const auto arguments : cases) {
+        const auto result = invoke_cli(arguments, unexpected_format);
+        require(result.code == 1 && result.output.empty() && result.errors.starts_with("blitz-md: "),
+                "invalid modes or options should produce a usage error");
+    }
+}
+
+BLITZ_MD_TEST(cli_reports_missing_paths_before_processing) {
+    const TempDirectory temp;
+    const WorkingDirectory cwd(temp.path);
+    put_file(temp.path / "note.md", "pending");
+
+    const auto result = invoke_cli({"--check", "note.md", "missing.md"}, [](std::string_view) {
+        require(false, "a missing path should prevent formatting");
+        return std::string{};
+    });
+    require(result.code == 1 && result.output.empty() && result.errors.starts_with("missing.md: "),
+            "a missing path should be reported on stderr");
+}
+
+BLITZ_MD_TEST(cli_reports_only_successful_rewrites_when_a_write_fails) {
+    const TempDirectory temp;
+    const WorkingDirectory cwd(temp.path);
+    put_file(temp.path / "a.md", "pending");
+    put_file(temp.path / "b.md", "pending");
+    int calls = 0;
+
+    const auto result = invoke_cli({"--write", "a.md", "b.md"}, [&](auto input) {
+        if (++calls == 1) {
+            fs::remove("a.md");
+            fs::create_directory("a.md");
+        }
+        return format_stub(input);
+    });
+    require(result.code == 1 && result.output == "b.md\n",
+            "write should report successful rewrites even when another write fails");
+    require(result.errors == "a.md: could not open file for writing\n",
+            "write errors should include the path and message");
+}
+
+BLITZ_MD_TEST(cli_treats_dash_prefixed_paths_literally_after_separator) {
+    const TempDirectory temp;
+    const WorkingDirectory cwd(temp.path);
+    put_file(temp.path / "-note.md", "pending");
+
+    const auto check = invoke_cli({"--check", "--", "-note.md"});
+    require(check.code == 2 && check.output == "-note.md\n" && check.errors.empty(),
+            "a dash-prefixed path after the separator should be checked");
+}
+
+BLITZ_MD_TEST(cli_scans_the_current_directory_when_no_path_is_given) {
+    const TempDirectory temp;
+    const WorkingDirectory cwd(temp.path);
+    put_file(temp.path / "nested" / "note.md", "pending");
+
+    const auto check = invoke_cli({"--check"});
+    const auto expected = (fs::path(".") / "nested" / "note.md").string() + "\n";
+    require(check.code == 2 && check.output == expected && check.errors.empty(),
+            "the current directory should be scanned recursively by default");
 }
