@@ -5,7 +5,10 @@ set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
-add_library(blitz-md-document STATIC src/document_equivalence.cpp)
+add_library(blitz-md-document STATIC
+    src/document_equivalence.cpp
+    src/matching/inline.cpp
+    src/formatting/inline.cpp)
 target_include_directories(blitz-md-document PUBLIC src)
 
 add_library(blitz-md-files STATIC src/files.cpp)

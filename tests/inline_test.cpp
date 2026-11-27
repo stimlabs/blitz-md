@@ -1,0 +1,127 @@
+#include "commonmark_corpus.hpp"
+#include "document_equivalence.hpp"
+#include "formatting/inline.hpp"
+#include "matching/inline.hpp"
+#include "test_runner.hpp"
+
+namespace {
+
+using namespace blitz_md;
+using blitz_md::test::corpus;
+using blitz_md::test::require;
+
+std::string format(std::span<const Inline> nodes) {
+    BufferOutput output;
+    format_inline(nodes, output);
+    return output.bytes();
+}
+
+void check_inline(std::string_view source, std::string_view expected, std::string_view kinds) {
+    Document input{std::string(source)};
+    const auto children = match_inline(input.input, input.arena);
+    const Block before = Paragraph{children};
+    input.blocks = std::span(&before, 1);
+
+    constexpr char node_kinds[] = {'T', 'E', 'S', 'C', 's', 'h', 'L', 'I', 'V'};
+    static_assert(sizeof(node_kinds) == std::variant_size_v<Inline>);
+    std::string matched;
+    for (const auto& node : children) {
+        matched += node_kinds[node.index()];
+    }
+    require(matched == kinds, "unexpected inline structure: " + matched);
+
+    Document output{format(children)};
+    require(output.input == expected, "unexpected formatted bytes: " + output.input);
+
+    const auto rematched = match_inline(output.input, output.arena);
+    const Block after = Paragraph{rematched};
+    output.blocks = std::span(&after, 1);
+    const auto mismatch = document_difference(input, output);
+    require(!mismatch, mismatch.value_or(""));
+    require(format(rematched) == output.input, "formatting again changed the output");
+}
+
+std::string_view example(int number) {
+    std::string_view source = corpus.get_example(number).markdown;
+    if (source.ends_with('\n')) {
+        source.remove_suffix(1);
+    }
+    return source;
+}
+
+} // namespace
+
+BLITZ_MD_TEST(inline_escapes_and_entities_preserve_source) {
+    for (const int number : {12, 13, 26, 27, 29, 30, 39}) {
+        const auto source = example(number);
+        check_inline(source, source, "T");
+    }
+    check_inline(example(25),
+        "&nbsp; &amp; &copy; &AElig; &Dcaron; &frac34; &HilbertSpace; &DifferentialD; "
+        "&ClockwiseContourIntegral; &ngE;", "TsTsT");
+    constexpr std::string_view escaped = R"(\<em> \&amp; \`text`)";
+    check_inline(escaped, escaped, "T");
+}
+
+BLITZ_MD_TEST(inline_code_spans_preserve_fences_and_contents) {
+    for (const int number : {17, 35, 328, 329, 330, 331, 332, 333, 335, 336, 337, 339, 340, 640, 641}) {
+        const auto source = example(number);
+        check_inline(source, source, "C");
+    }
+    for (const int number : {347, 348}) {
+        const auto source = example(number);
+        check_inline(source, source, "T");
+    }
+    for (const int number : {338, 343}) {
+        const auto source = example(number);
+        check_inline(source, source, "CT");
+    }
+    const auto tag_then_tick = example(344);
+    check_inline(tag_then_tick, tag_then_tick, "VT");
+    const auto unmatched_then_matched = example(349);
+    check_inline(unmatched_then_matched, unmatched_then_matched, "TC");
+    check_inline("a `\r\n \tx  \r y`\n \t b", "a `\r\n \tx  \r y` b", "TCsT");
+    check_inline(R"(\``code`)", R"(\``code`)", "TC");
+}
+
+BLITZ_MD_TEST(inline_autolinks_and_html_are_verbatim) {
+    for (const int number : {20, 21, 594, 597, 598, 603, 604, 605, 616, 642, 643}) {
+        const auto source = example(number);
+        check_inline(source, source, "V");
+    }
+    for (const int number : {625, 627, 628, 629, 630, 631}) {
+        const auto source = example(number);
+        check_inline(source, source, "TV");
+    }
+    for (const int number : {602, 606, 608, 609, 619, 620, 622, 624, 632}) {
+        const auto source = example(number);
+        check_inline(source, source, "T");
+    }
+    const auto autolink_then_tick = example(346);
+    check_inline(autolink_then_tick, autolink_then_tick, "VT");
+    const auto multiline_tags = example(615);
+    check_inline(multiline_tags, multiline_tags, "VV");
+    check_inline("x <a href=\"foo  \r\n\tbar\">\r   y",
+                 "x <a href=\"foo  \r\n\tbar\"> y", "TVsT");
+    check_inline("x <!--> <!---> y", "x <!--> <!---> y", "TVTVT");
+}
+
+BLITZ_MD_TEST(inline_breaks_format_with_contextual_whitespace) {
+    check_inline(example(16), "foo\\\nbar", "ThT");
+    for (const int number : {633, 634, 635}) {
+        check_inline(example(number), "foo\\\nbaz", "ThT");
+    }
+    for (const int number : {636, 637}) {
+        check_inline(example(number), "foo\\\n     bar", "ThT");
+    }
+    for (const int number : {648, 649}) {
+        check_inline(example(number), "foo baz", "TsT");
+    }
+    check_inline("a\t \r\n \tb\t\r c  \r\n\t d \t", "a b c\\\n\t d", "TsTsThT");
+    check_inline("a\\\\\r\nb", "a\\\\ b", "TsT");
+    check_inline("a\\  \nb", "a\\ \\\nb", "ThT");
+    check_inline(example(644), "foo\\", "T");
+    check_inline(example(645), "foo", "T");
+    check_inline(" \t", "", "");
+    check_inline("", "", "");
+}

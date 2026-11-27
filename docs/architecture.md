@@ -6,6 +6,7 @@
 - `src/cli.cpp` parses arguments, reports results, and determines the exit code.
 - `src/files.cpp` discovers Markdown files and handles reads and writes.
 - `src/matching/` contains the matching module, with block matching in `blocks.cpp` and inline matching in `inline.cpp`.
+- `src/formatting/` contains the inline formatter and the byte output interface.
 - `src/document.hpp` defines the document model shared by the matcher and formatter.
 - `tests/` contains the test runner, the CommonMark corpus loader, and the tests.
 
@@ -57,7 +58,7 @@ A `Document` owns the input bytes and a `std::pmr::monotonic_buffer_resource` ar
 |-----------------------------|---------------------------------------------------------------------------------------------|
 | Text                        | Source bytes, including backslash escapes and entity references                             |
 | Emphasis or strong emphasis | Inline children                                                                             |
-| Code span                   | Literal code, including line endings                                                        |
+| Code span                   | Literal code, including line endings, and the number of backticks in each delimiter        |
 | Soft or hard break          | None. Each has its own tag.                                                                 |
 | Link or image               | Inline label and preserved target syntax                                                    |
 | Verbatim inline             | Source bytes of an autolink or inline HTML, for example `<https://example.com>` or `<span>` |

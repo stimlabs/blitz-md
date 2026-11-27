@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstddef>
 #include <memory_resource>
 #include <optional>
 #include <span>
@@ -38,10 +39,13 @@ struct StrongEmphasis {
 // A multiline payload can retain line endings while omitting container prefixes.
 struct CodeSpan {
     std::span<const std::string_view> literal;
+    std::size_t fence_size = 1;
 };
 
 struct SoftBreak {};
-struct HardBreak {};
+struct HardBreak {
+    bool separate_marker = false; // Keep the marker clear of a literal backslash.
+};
 
 struct Link {
     std::span<const Inline> label;

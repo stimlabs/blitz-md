@@ -1,0 +1,325 @@
+#include "matching/inline.hpp"
+
+#include <algorithm>
+#include <memory>
+#include <optional>
+#include <type_traits>
+#include <unordered_map>
+#include <vector>
+
+namespace blitz_md {
+namespace {
+
+using std::string_view;
+
+constexpr char backtick = '`';
+
+bool alpha(char byte) {
+    return (byte >= 'a' && byte <= 'z') || (byte >= 'A' && byte <= 'Z');
+}
+
+bool alnum(char byte) {
+    return alpha(byte) || (byte >= '0' && byte <= '9');
+}
+
+bool punctuation(char byte) {
+    return (byte >= '!' && byte <= '/') || (byte >= ':' && byte <= '@') ||
+           (byte >= '[' && byte <= backtick) || (byte >= '{' && byte <= '~');
+}
+
+std::size_t line_ending_size(string_view source) {
+    if (source.starts_with("\r\n")) {
+        return 2;
+    }
+    return source.starts_with('\n') || source.starts_with('\r') ? 1 : 0;
+}
+
+void skip_horizontal_space(string_view& source) {
+    source.remove_prefix(std::min(source.size(), source.find_first_not_of(" \t")));
+}
+
+bool skip_tag_space(string_view& source) {
+    const auto size = source.size();
+    skip_horizontal_space(source);
+    if (const auto ending = line_ending_size(source)) {
+        source.remove_prefix(ending);
+        skip_horizontal_space(source);
+    }
+    return source.size() != size;
+}
+
+bool consume(string_view& source, char byte) {
+    if (!source.starts_with(byte)) {
+        return false;
+    }
+    source.remove_prefix(1);
+    return true;
+}
+
+bool consume_attribute(string_view& source) {
+    if (source.empty() || !(alpha(source.front()) || source.starts_with('_') ||
+                            source.starts_with(':'))) {
+        return false;
+    }
+    source.remove_prefix(1);
+    while (!source.empty() && (alnum(source.front()) ||
+           string_view("_.:-").find(source.front()) != string_view::npos)) {
+        source.remove_prefix(1);
+    }
+
+    auto value = source;
+    skip_tag_space(value);
+    if (!consume(value, '=')) {
+        return true;
+    }
+    skip_tag_space(value);
+    if (value.empty()) {
+        return false;
+    }
+    if (value.starts_with('"') || value.starts_with('\'')) {
+        const auto end = value.find(value.front(), 1);
+        if (end == string_view::npos) {
+            return false;
+        }
+        source = value.substr(end + 1);
+    } else {
+        const auto size = std::min(value.size(), value.find_first_of(" \t\r\n\"'=<>`"));
+        if (size == 0) {
+            return false;
+        }
+        source = value.substr(size);
+    }
+    return true;
+}
+
+std::size_t tag_size(string_view source) {
+    auto tail = source.substr(1);
+    const bool closing = consume(tail, '/');
+    if (tail.empty() || !alpha(tail.front())) {
+        return 0;
+    }
+    do {
+        tail.remove_prefix(1);
+    } while (!tail.empty() && (alnum(tail.front()) || tail.starts_with('-')));
+
+    while (true) {
+        const bool separated = skip_tag_space(tail);
+        if (!closing && consume(tail, '/')) {
+            return consume(tail, '>') ? source.size() - tail.size() : 0;
+        }
+        if (consume(tail, '>')) {
+            return source.size() - tail.size();
+        }
+        if (closing || !separated || !consume_attribute(tail)) {
+            return 0;
+        }
+    }
+}
+
+bool email_address(string_view address) {
+    const auto at = address.find('@');
+    if (at == 0 || at == string_view::npos ||
+        address.substr(0, at).find_first_not_of(
+            "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"
+            ".!#$%&'*+/=?^_`{|}~-") != string_view::npos) {
+        return false;
+    }
+
+    auto domain = address.substr(at + 1);
+    while (true) {
+        const auto dot = domain.find('.');
+        const auto label = domain.substr(0, dot);
+        if (label.empty() || label.size() > 63 || !alnum(label.front()) ||
+            !alnum(label.back()) || !std::ranges::all_of(label, [](char byte) {
+                return alnum(byte) || byte == '-';
+            })) {
+            return false;
+        }
+        if (dot == string_view::npos) {
+            return true;
+        }
+        domain.remove_prefix(dot + 1);
+    }
+}
+
+std::size_t autolink_size(string_view source) {
+    std::size_t end = 1;
+    for (; end < source.size() && source[end] != '>'; ++end) {
+        const auto byte = static_cast<unsigned char>(source[end]);
+        if (byte <= ' ' || byte == 0x7f || byte == '<') {
+            return 0;
+        }
+    }
+    if (end == source.size() || end == 1) {
+        return 0;
+    }
+    const auto content = source.substr(1, end - 1);
+    const auto colon = content.find(':');
+    if (colon >= 2 && colon <= 32 && alpha(content.front()) &&
+        std::ranges::all_of(content.substr(1, colon - 1), [](char byte) {
+            return alnum(byte) || byte == '+' || byte == '.' || byte == '-';
+        })) {
+        return end + 1;
+    }
+    return email_address(content) ? end + 1 : 0;
+}
+
+std::size_t verbatim_size(string_view source) {
+    if (source.starts_with("<!-->")) {
+        return 5;
+    }
+    if (source.starts_with("<!--->")) {
+        return 6;
+    }
+    constexpr std::pair<string_view, string_view> delimiters[] = {
+        {"<!--", "-->"}, {"<?", "?>"}, {"<![CDATA[", "]]>"}
+    };
+    for (const auto& [opening, closing] : delimiters) {
+        if (source.starts_with(opening)) {
+            const auto end = source.find(closing, opening.size());
+            return end == string_view::npos ? 0 : end + closing.size();
+        }
+    }
+    if (source.starts_with("<!") && source.size() > 2 && alpha(source[2])) {
+        const auto end = source.find('>', 3);
+        return end == string_view::npos ? 0 : end + 1;
+    }
+    if (const auto size = autolink_size(source)) {
+        return size;
+    }
+    return tag_size(source);
+}
+
+// Arena spans hold only trivially destructible values.
+template<class T>
+std::span<const T> store(const std::vector<T>& values,
+                         std::pmr::monotonic_buffer_resource& arena) {
+    static_assert(std::is_trivially_destructible_v<T>);
+    if (values.empty()) {
+        return {};
+    }
+    auto* data = std::pmr::polymorphic_allocator<T>(&arena).allocate(values.size());
+    std::uninitialized_copy(values.begin(), values.end(), data);
+    return {data, values.size()};
+}
+
+std::span<const string_view> source_lines(string_view source,
+                                          std::pmr::monotonic_buffer_resource& arena) {
+    std::vector<string_view> lines;
+    while (!source.empty()) {
+        const auto end = source.find_first_of("\r\n");
+        const auto length = end == string_view::npos ? source.size()
+            : end + line_ending_size(source.substr(end));
+        lines.push_back(source.substr(0, length));
+        source.remove_prefix(length);
+    }
+    return store(lines, arena);
+}
+
+std::size_t tick_run(string_view source) {
+    return std::min(source.size(), source.find_first_not_of(backtick));
+}
+
+using TickRuns = std::unordered_map<std::size_t, std::vector<std::size_t>>;
+
+TickRuns index_tick_runs(string_view source, std::size_t start) {
+    TickRuns runs;
+    for (auto pos = source.find(backtick, start); pos != string_view::npos;) {
+        const auto size = tick_run(source.substr(pos));
+        runs[size].push_back(pos);
+        pos = source.find(backtick, pos + size);
+    }
+    return runs;
+}
+
+bool ends_with_unescaped_backslash(string_view source) {
+    std::size_t count = 0;
+    while (source.ends_with('\\')) {
+        source.remove_suffix(1);
+        ++count;
+    }
+    return count % 2 != 0;
+}
+
+} // namespace
+
+std::span<const Inline> match_inline(string_view content,
+                                     std::pmr::monotonic_buffer_resource& arena) {
+    std::vector<Inline> nodes;
+    std::optional<TickRuns> tick_runs;
+    std::size_t text_start = 0;
+    const auto flush_text = [&](std::size_t end) {
+        if (end > text_start) {
+            nodes.emplace_back(Text{content.substr(text_start, end - text_start)});
+        }
+    };
+
+    for (std::size_t pos = 0; pos < content.size();) {
+        const auto tail = content.substr(pos);
+        const auto ending = line_ending_size(tail);
+        if (ending != 0) {
+            const auto text = content.substr(text_start, pos - text_start);
+            const auto end = text.find_last_not_of(" \t");
+            const auto length = end == string_view::npos ? 0 : end + 1;
+            flush_text(text_start + length);
+            if (text.ends_with("  ")) {
+                nodes.emplace_back(HardBreak{ends_with_unescaped_backslash(text.substr(0, length))});
+            } else {
+                nodes.emplace_back(SoftBreak{});
+            }
+            pos += ending;
+            text_start = pos;
+        } else if (tail.starts_with('\\') && tail.size() > 1) {
+            if (const auto size = line_ending_size(tail.substr(1))) {
+                // A space can separate the marker from a literal backslash.
+                const auto text = content.substr(text_start, pos - text_start);
+                const bool separate = text.ends_with(' ') &&
+                    ends_with_unescaped_backslash(text.substr(0, text.size() - 1));
+                flush_text(pos - separate);
+                nodes.emplace_back(HardBreak{separate});
+                pos += 1 + size;
+                text_start = pos;
+            } else {
+                pos += punctuation(tail[1]) ? 2 : 1;
+            }
+        } else if (tail.starts_with(backtick)) {
+            const auto size = tick_run(tail);
+            const auto literal_start = pos + size;
+            if (!tick_runs) {
+                tick_runs = index_tick_runs(content, literal_start);
+            }
+            const auto found = tick_runs->find(size);
+            if (found != tick_runs->end()) {
+                const auto& positions = found->second;
+                const auto close = std::lower_bound(positions.begin(), positions.end(), literal_start);
+                if (close != positions.end()) {
+                    flush_text(pos);
+                    nodes.emplace_back(CodeSpan{
+                        source_lines(content.substr(literal_start, *close - literal_start), arena),
+                        size});
+                    pos = *close + size;
+                    text_start = pos;
+                    continue;
+                }
+            }
+            pos = literal_start;
+        } else if (tail.starts_with('<')) {
+            if (const auto size = verbatim_size(tail)) {
+                flush_text(pos);
+                nodes.emplace_back(VerbatimInline{source_lines(tail.substr(0, size), arena)});
+                pos += size;
+                text_start = pos;
+            } else {
+                ++pos;
+            }
+        } else {
+            ++pos;
+        }
+    }
+
+    const auto end = content.find_last_not_of(" \t");
+    flush_text(end == string_view::npos ? 0 : end + 1);
+    return store(nodes, arena);
+}
+
+} // namespace blitz_md
