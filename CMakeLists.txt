@@ -9,8 +9,16 @@ add_executable(blitz-md src/main.cpp)
 
 include(CTest)
 if(BUILD_TESTING)
+    set(runner_fixture "${CMAKE_CURRENT_SOURCE_DIR}/tests/runner_fixture.cpp")
     file(GLOB_RECURSE test_sources CONFIGURE_DEPENDS "tests/*.cpp")
+    list(REMOVE_ITEM test_sources "${runner_fixture}")
     add_executable(blitz-md-tests ${test_sources})
     target_include_directories(blitz-md-tests PRIVATE tests)
     add_test(NAME blitz-md-tests COMMAND blitz-md-tests)
+
+    add_executable(blitz-md-runner-fixture tests/test_runner.cpp "${runner_fixture}")
+    add_test(NAME blitz-md-runner-integration
+        COMMAND "${CMAKE_COMMAND}"
+            "-Drunner=$<TARGET_FILE:blitz-md-runner-fixture>"
+            -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/check_runner.cmake")
 endif()
