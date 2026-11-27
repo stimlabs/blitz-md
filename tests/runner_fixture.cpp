@@ -7,7 +7,7 @@
 namespace {
 
 const blitz_md::test::Registration failing_test{
-    std::string("test with a dynamically generated name"),
+    "test with a literal name",
     [] { blitz_md::test::require(false, "intentional failure"); },
 };
 
