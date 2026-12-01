@@ -38,8 +38,13 @@ struct InlineOutput {
     }
 };
 
+struct PreviousEmphasis {
+    std::size_t kind = std::variant_npos;
+    std::size_t width = 0;
+};
+
 void write_inlines(std::span<const Inline> children, InlineOutput& output,
-                   std::size_t& previous,
+                   PreviousEmphasis& previous,
                    std::size_t parent = std::variant_npos) {
     for (const auto& child : children) {
         const bool strip_leading = output.after_soft_break;
@@ -64,13 +69,6 @@ void write_inlines(std::span<const Inline> children, InlineOutput& output,
                     write_inlines(node.children, output, previous, parent);
                     return;
                 }
-                // Replace the previous closing marker with this span's closing marker.
-                if (previous == child.index()) {
-                    output.bytes.resize(output.bytes.size() - size);
-                    output.stars.resize(output.bytes.size());
-                } else {
-                    output.write(marker, Star::delimiter);
-                }
                 auto contents = node.children;
                 auto inner_kind = child.index();
                 std::string_view inner_marker;
@@ -89,11 +87,23 @@ void write_inlines(std::span<const Inline> children, InlineOutput& output,
                         inner_marker = std::is_same_v<T, Emphasis> ? "**" : "*";
                     }
                 }
-                output.write(inner_marker, Star::delimiter);
-                auto previous_child = std::variant_npos;
+                const auto width = marker.size() + inner_marker.size();
+                if (previous.kind == child.index()) {
+                    // Coextensive wrappers on both spans share the whole boundary.
+                    const auto shared_width = previous.width == width ? width : marker.size();
+                    output.bytes.resize(output.bytes.size() - shared_width);
+                    output.stars.resize(output.bytes.size());
+                    output.write(std::string_view("***").substr(0, width - shared_width),
+                                 Star::delimiter);
+                } else {
+                    output.write(marker, Star::delimiter);
+                    output.write(inner_marker, Star::delimiter);
+                }
+                PreviousEmphasis previous_child;
                 write_inlines(contents, output, previous_child, inner_kind);
                 output.write(inner_marker, Star::delimiter);
                 output.write(marker, Star::delimiter);
+                previous = {child.index(), width};
             } else if constexpr (std::is_same_v<T, SoftBreak>) {
                 output.write(" ");
             } else if constexpr (std::is_same_v<T, HardBreak>) {
@@ -124,8 +134,9 @@ void write_inlines(std::span<const Inline> children, InlineOutput& output,
                 throw std::logic_error("unsupported inline node");
             }
         }, child);
-        if (child.index() != parent) {
-            previous = child.index();
+        if (!std::holds_alternative<Emphasis>(child) &&
+            !std::holds_alternative<StrongEmphasis>(child)) {
+            previous = {};
         }
     }
 }
@@ -193,7 +204,7 @@ void escape_literal_stars(InlineOutput& output) {
 
 void format_inline(std::span<const Inline> children, ByteOutput& output) {
     InlineOutput candidate;
-    auto previous = std::variant_npos;
+    PreviousEmphasis previous;
     write_inlines(children, candidate, previous);
     escape_literal_stars(candidate);
     if (!candidate.bytes.empty()) {
