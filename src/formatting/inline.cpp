@@ -18,7 +18,6 @@ struct InlineOutput {
     std::vector<Star> stars;
     bool has_literal_star = false;
     bool after_soft_break = false;
-    std::size_t underscore_markers = 0;
 
     void write(std::string_view source, Star kind = Star::ordinary) {
         bytes.append(source);
@@ -41,7 +40,7 @@ struct InlineOutput {
 };
 
 void write_inlines(std::span<const Inline> children, InlineOutput& output,
-                   const std::vector<bool>& use_source_markers,
+                   std::size_t& previous,
                    std::size_t parent = std::variant_npos) {
     for (const auto& child : children) {
         const bool strip_leading = output.after_soft_break;
@@ -60,22 +59,22 @@ void write_inlines(std::span<const Inline> children, InlineOutput& output,
             } else if constexpr (std::is_same_v<T, Emphasis> || std::is_same_v<T, StrongEmphasis>) {
                 constexpr auto size = std::is_same_v<T, Emphasis> ? 1 : 2;
                 const bool nested = child.index() == parent;
-                bool underscore = false;
-                if (!nested && node.source_marker == '_') {
-                    const auto index = output.underscore_markers++;
-                    underscore = index < use_source_markers.size() && use_source_markers[index];
-                }
-                const auto marker = std::string_view(underscore ? "__" : "**", size);
-                const auto kind = underscore ? Star::ordinary : Star::delimiter;
-                if (!nested) {
-                    output.write(marker, kind);
-                } else {
+                const auto marker = std::string_view("**", size);
+                if (nested) {
                     output.after_soft_break = strip_leading;
+                    write_inlines(node.children, output, previous, parent);
+                    return;
                 }
-                write_inlines(node.children, output, use_source_markers, child.index());
-                if (!nested) {
-                    output.write(marker, kind);
+                // Replace the previous closing marker with this span's closing marker.
+                if (previous == child.index()) {
+                    output.bytes.resize(output.bytes.size() - size);
+                    output.stars.resize(output.bytes.size());
+                } else {
+                    output.write(marker, Star::delimiter);
                 }
+                auto previous_child = std::variant_npos;
+                write_inlines(node.children, output, previous_child, child.index());
+                output.write(marker, Star::delimiter);
             } else if constexpr (std::is_same_v<T, SoftBreak>) {
                 output.write(" ");
             } else if constexpr (std::is_same_v<T, HardBreak>) {
@@ -106,6 +105,9 @@ void write_inlines(std::span<const Inline> children, InlineOutput& output,
                 throw std::logic_error("unsupported inline node");
             }
         }, child);
+        if (child.index() != parent) {
+            previous = child.index();
+        }
     }
 }
 
@@ -168,48 +170,23 @@ void escape_literal_stars(InlineOutput& output) {
     }
 }
 
-bool preserves_structure(std::span<const Inline> children, const std::string& bytes) {
-    Document original{""};
-    Document formatted{bytes};
-    const Block before = Paragraph{children};
-    const Block after = Paragraph{match_inline(formatted.input, formatted.arena)};
-    original.blocks = std::span(&before, 1);
-    formatted.blocks = std::span(&after, 1);
-    return !document_difference(original, formatted);
-}
-
 } // namespace
 
 void format_inline(std::span<const Inline> children, ByteOutput& output) {
-    const auto render = [&](const std::vector<bool>& use_source_markers) {
-        InlineOutput candidate;
-        write_inlines(children, candidate, use_source_markers);
-        escape_literal_stars(candidate);
-        return candidate;
-    };
-
-    auto candidate = render({});
-    // Touching delimiters can coalesce into a run with a different parse.
-    if (candidate.underscore_markers && !preserves_structure(children, candidate.bytes)) {
-        std::vector<bool> use_source_markers(candidate.underscore_markers, true);
-        candidate = render(use_source_markers);
-        bool changed;
-        do {
-            changed = false;
-            for (std::size_t i = 0; i < use_source_markers.size(); ++i) {
-                if (!use_source_markers[i]) {
-                    continue;
-                }
-                use_source_markers[i] = false;
-                auto trial = render(use_source_markers);
-                if (preserves_structure(children, trial.bytes)) {
-                    candidate = std::move(trial);
-                    changed = true;
-                } else {
-                    use_source_markers[i] = true;
-                }
-            }
-        } while (changed);
+    InlineOutput candidate;
+    auto previous = std::variant_npos;
+    write_inlines(children, candidate, previous);
+    escape_literal_stars(candidate);
+    if (std::ranges::find(candidate.stars, Star::delimiter) != candidate.stars.end()) {
+        Document original{""};
+        Document formatted{candidate.bytes};
+        const Block before = Paragraph{children};
+        const Block after = Paragraph{match_inline(formatted.input, formatted.arena)};
+        original.blocks = std::span(&before, 1);
+        formatted.blocks = std::span(&after, 1);
+        if (document_difference(original, formatted)) {
+            throw std::logic_error("canonical emphasis changes the inline structure");
+        }
     }
     if (!candidate.bytes.empty()) {
         output.write(candidate.bytes);

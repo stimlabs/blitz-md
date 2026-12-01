@@ -107,23 +107,37 @@ struct InlinePart {
     std::string path;
 };
 
+const std::span<const Inline>* emphasis_children(const Inline& node) {
+    if (const auto* emphasis = std::get_if<Emphasis>(&node)) {
+        return &emphasis->children;
+    }
+    if (const auto* strong = std::get_if<StrongEmphasis>(&node)) {
+        return &strong->children;
+    }
+    return nullptr;
+}
+
 void collect_parts(std::vector<InlinePart>& parts, std::span<const Inline> children,
-                   const std::string& path, const Inline* parent) {
+                   const std::string& path, std::size_t parent = std::variant_npos) {
     for (std::size_t index = 0; index < children.size(); ++index) {
         const auto& child = children[index];
         auto location = indexed(path, ".inlines", index);
-        if (parent && child.index() == parent->index()) {
-            if (const auto* emphasis = std::get_if<Emphasis>(&child)) {
-                collect_parts(parts, emphasis->children, location, parent);
-                continue;
-            }
-            if (const auto* strong = std::get_if<StrongEmphasis>(&child)) {
-                collect_parts(parts, strong->children, location, parent);
-                continue;
-            }
+        if (child.index() == parent) {
+            collect_parts(parts, *emphasis_children(child), location, parent);
+        } else {
+            parts.push_back({&child, std::move(location)});
         }
-        parts.push_back({&child, std::move(location)});
     }
+}
+
+std::vector<InlinePart> read_emphasis(const std::vector<InlinePart>& parts, std::size_t& index) {
+    std::vector<InlinePart> children;
+    const auto kind = parts[index].node->index();
+    do {
+        const auto& part = parts[index++];
+        collect_parts(children, *emphasis_children(*part.node), part.path, kind);
+    } while (index < parts.size() && parts[index].node->index() == kind);
+    return children;
 }
 
 struct TextRun {
@@ -181,11 +195,10 @@ char next_text_byte(std::string_view& source) {
 }
 
 Difference compare_inlines(std::span<const Inline> input, std::span<const Inline> output,
-                           const std::string& path, bool trim_trailing = false,
-                           const Inline* input_parent = nullptr, const Inline* output_parent = nullptr) {
-    std::vector<InlinePart> left, right;
-    collect_parts(left, input, path, input_parent);
-    collect_parts(right, output, path, output_parent);
+                           const std::string& path, bool trim_trailing = false);
+
+Difference compare_parts(const std::vector<InlinePart>& left, const std::vector<InlinePart>& right,
+                         bool trim_trailing = false) {
     std::size_t i = 0, j = 0;
     bool after_hard_break = false;
     while (i < left.size() || j < right.size()) {
@@ -226,15 +239,38 @@ Difference compare_inlines(std::span<const Inline> input, std::span<const Inline
         const auto& lhs = *left[i].node;
         const auto& rhs = *right[j].node;
         const auto& location = left[i].path;
+        if (emphasis_children(lhs) && emphasis_children(rhs)) {
+            auto a_children = read_emphasis(left, i);
+            auto b_children = read_emphasis(right, j);
+            if (lhs.index() != rhs.index()) {
+                const auto wraps_only = [](const auto& children, std::size_t kind) {
+                    for (const auto& child : children) {
+                        if (child.node->index() != kind) {
+                            return false;
+                        }
+                    }
+                    return !children.empty();
+                };
+                if (!wraps_only(a_children, rhs.index()) || !wraps_only(b_children, lhs.index())) {
+                    return location;
+                }
+                std::size_t a_inner = 0, b_inner = 0;
+                a_children = read_emphasis(a_children, a_inner);
+                b_children = read_emphasis(b_children, b_inner);
+            }
+            if (auto difference = compare_parts(a_children, b_children)) {
+                return difference;
+            }
+            after_hard_break = false;
+            continue;
+        }
         if (lhs.index() != rhs.index()) {
             return location;
         }
         auto difference = std::visit([&](const auto& node) -> Difference {
             using T = std::decay_t<decltype(node)>;
             const auto& other = std::get<T>(rhs);
-            if constexpr (std::is_same_v<T, Emphasis> || std::is_same_v<T, StrongEmphasis>) {
-                return compare_inlines(node.children, other.children, location, false, &lhs, &rhs);
-            } else if constexpr (std::is_same_v<T, CodeSpan>) {
+            if constexpr (std::is_same_v<T, CodeSpan>) {
                 return compare_lines(node.literal, other.literal, location + ".literal");
             } else if constexpr (std::is_same_v<T, Link> || std::is_same_v<T, Image>) {
                 if (auto mismatch = compare_inlines(node.label, other.label, location + ".label")) {
@@ -254,6 +290,14 @@ Difference compare_inlines(std::span<const Inline> input, std::span<const Inline
         ++j;
     }
     return std::nullopt;
+}
+
+Difference compare_inlines(std::span<const Inline> input, std::span<const Inline> output,
+                           const std::string& path, bool trim_trailing) {
+    std::vector<InlinePart> left, right;
+    collect_parts(left, input, path);
+    collect_parts(right, output, path);
+    return compare_parts(left, right, trim_trailing);
 }
 
 std::string row_source(std::string_view source) {
