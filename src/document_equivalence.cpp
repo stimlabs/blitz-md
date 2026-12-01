@@ -158,6 +158,26 @@ void unwrap_emphasis(std::vector<InlinePart>& children) {
     }
 }
 
+// Group spans covered by both kinds of emphasis regardless of wrapper order.
+std::vector<InlinePart> read_mixed_emphasis(const std::vector<InlinePart>& parts,
+                                          std::size_t& index) {
+    std::vector<InlinePart> contents;
+    while (index < parts.size() && emphasis_children(*parts[index].node)) {
+        const auto& part = parts[index];
+        std::vector<InlinePart> children;
+        collect_parts(children, *emphasis_children(*part.node), part.path, part.node->index());
+        if (!fully_wrapped(children)) {
+            break;
+        }
+        unwrap_emphasis(children);
+        for (auto& child : children) {
+            contents.push_back(std::move(child));
+        }
+        ++index;
+    }
+    return contents;
+}
+
 struct TextRun {
     std::string bytes;
     std::vector<std::size_t> origins;
@@ -258,6 +278,18 @@ Difference compare_parts(const std::vector<InlinePart>& left, const std::vector<
         const auto& rhs = *right[j].node;
         const auto& location = left[i].path;
         if (emphasis_children(lhs) && emphasis_children(rhs)) {
+            auto next_i = i;
+            auto next_j = j;
+            auto a_mixed = read_mixed_emphasis(left, next_i);
+            auto b_mixed = read_mixed_emphasis(right, next_j);
+            if (next_i != i && next_j != j &&
+                (next_i - i > 1 || next_j - j > 1) &&
+                !compare_parts(a_mixed, b_mixed)) {
+                i = next_i;
+                j = next_j;
+                after_hard_break = false;
+                continue;
+            }
             auto a_children = read_emphasis(left, i);
             auto b_children = read_emphasis(right, j);
             if (fully_wrapped(a_children) && fully_wrapped(b_children)) {

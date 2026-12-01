@@ -230,4 +230,6 @@ BLITZ_MD_TEST(inline_emphasis_merges_mixed_wrappers_over_the_same_content) {
     check_inline("**_**a**_**", "***a***", "S");
     check_inline("_**a**_*__b__*", "***ab***", "EE");
     check_inline("__*a*__**_b_**", "***ab***", "SS");
+    check_inline("***a***__*b*__", "***ab***", "ES");
+    check_inline("__*a*__***b***", "***ab***", "SE");
 }
