@@ -223,3 +223,9 @@ BLITZ_MD_TEST(inline_emphasis_canonicalizes_colliding_delimiters) {
     check_inline("*a*_*b*_", "*ab*", "EE");
     check_inline("*a*_b*_", R"(*ab\**)", "EE");
 }
+
+
+BLITZ_MD_TEST(inline_emphasis_merges_mixed_wrappers_over_the_same_content) {
+    check_inline("*__*a*__*", "***a***", "E");
+    check_inline("**_**a**_**", "***a***", "S");
+}
