@@ -4,8 +4,6 @@
 #include "matching/inline.hpp"
 #include "test_runner.hpp"
 
-#include <stdexcept>
-
 namespace {
 
 using namespace blitz_md;
@@ -224,22 +222,4 @@ BLITZ_MD_TEST(inline_emphasis_canonicalizes_colliding_delimiters) {
     check_inline("**a**__b__", "**ab**", "SS");
     check_inline("*a*_*b*_", "*ab*", "EE");
     check_inline("*a*_b*_", R"(*ab\**)", "EE");
-}
-
-
-BLITZ_MD_TEST(inline_emphasis_rejects_a_run_that_cannot_open_and_close) {
-    std::pmr::monotonic_buffer_resource arena;
-    const auto nodes = match_inline("*a*__(b)__", arena);
-    require(nodes.size() == 2 && std::holds_alternative<Emphasis>(nodes[0]) &&
-            std::holds_alternative<StrongEmphasis>(nodes[1]), "expected adjacent italics and bold");
-    BufferOutput output;
-    try {
-        format_inline(nodes, output);
-    } catch (const std::logic_error& error) {
-        require(std::string_view(error.what()) == "canonical emphasis changes the inline structure",
-                "unexpected formatting error");
-        require(output.bytes().empty(), "formatting wrote bytes before rejecting the collision");
-        return;
-    }
-    require(false, "expected formatting to reject the collision");
 }

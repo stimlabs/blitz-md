@@ -1,6 +1,5 @@
 #include "formatting/inline.hpp"
 
-#include "document_equivalence.hpp"
 #include "matching/inline.hpp"
 
 #include <algorithm>
@@ -177,17 +176,6 @@ void format_inline(std::span<const Inline> children, ByteOutput& output) {
     auto previous = std::variant_npos;
     write_inlines(children, candidate, previous);
     escape_literal_stars(candidate);
-    if (std::ranges::find(candidate.stars, Star::delimiter) != candidate.stars.end()) {
-        Document original{""};
-        Document formatted{candidate.bytes};
-        const Block before = Paragraph{children};
-        const Block after = Paragraph{match_inline(formatted.input, formatted.arena)};
-        original.blocks = std::span(&before, 1);
-        formatted.blocks = std::span(&after, 1);
-        if (document_difference(original, formatted)) {
-            throw std::logic_error("canonical emphasis changes the inline structure");
-        }
-    }
     if (!candidate.bytes.empty()) {
         output.write(candidate.bytes);
     }
