@@ -4,6 +4,8 @@
 #include "matching/inline.hpp"
 #include "test_runner.hpp"
 
+#include <stdexcept>
+
 namespace {
 
 using namespace blitz_md;
@@ -184,7 +186,15 @@ BLITZ_MD_TEST(inline_emphasis_merges_directly_nested_nodes_of_the_same_kind) {
     check_inline(example(408), "*foo bar*", "E");
     check_inline(example(409), "*foo bar*", "E");
     for (const int number : {461, 463}) {
-        check_inline(example(number), "*foo*", "E");
+        const auto source = example(number);
+        std::pmr::monotonic_buffer_resource arena;
+        const auto nodes = match_inline(source, arena);
+        require(nodes.size() == 1, "expected one outer emphasis node");
+        const auto* outer = std::get_if<Emphasis>(&nodes.front());
+        require(outer && outer->children.size() == 1 &&
+                std::holds_alternative<Emphasis>(outer->children.front()),
+                "expected a directly nested emphasis node");
+        check_inline(source, "*foo*", "E");
     }
     for (const int number : {464, 465, 466}) {
         check_inline(example(number), "**foo**", "S");
@@ -207,8 +217,29 @@ BLITZ_MD_TEST(inline_emphasis_escapes_only_conflicting_literal_asterisks) {
 }
 
 
-BLITZ_MD_TEST(inline_emphasis_preserves_structure_when_asterisk_runs_collide) {
-    check_inline("*foo*_bar_ and _baz_", "*foo*_bar_ and *baz*", "EETE");
+BLITZ_MD_TEST(inline_emphasis_canonicalizes_colliding_delimiters) {
+    check_inline("*foo*_bar_ and _baz_", "*foobar* and *baz*", "EETE");
     check_inline("**_foo_ bar**", "***foo* bar**", "S");
-    check_inline("**_foo_**", "**_foo_**", "S");
+    check_inline("**_foo_**", "***foo***", "S");
+    check_inline("**a**__b__", "**ab**", "SS");
+    check_inline("*a*_*b*_", "*ab*", "EE");
+    check_inline("*a*_b*_", R"(*ab\**)", "EE");
+}
+
+
+BLITZ_MD_TEST(inline_emphasis_rejects_a_run_that_cannot_open_and_close) {
+    std::pmr::monotonic_buffer_resource arena;
+    const auto nodes = match_inline("*a*__(b)__", arena);
+    require(nodes.size() == 2 && std::holds_alternative<Emphasis>(nodes[0]) &&
+            std::holds_alternative<StrongEmphasis>(nodes[1]), "expected adjacent italics and bold");
+    BufferOutput output;
+    try {
+        format_inline(nodes, output);
+    } catch (const std::logic_error& error) {
+        require(std::string_view(error.what()) == "canonical emphasis changes the inline structure",
+                "unexpected formatting error");
+        require(output.bytes().empty(), "formatting wrote bytes before rejecting the collision");
+        return;
+    }
+    require(false, "expected formatting to reject the collision");
 }

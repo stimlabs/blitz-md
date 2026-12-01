@@ -58,6 +58,24 @@ BLITZ_MD_TEST(document_equivalence_flattens_only_matching_emphasis) {
     unequal(Paragraph{mixed}, Paragraph{strong}, "document.blocks[0].inlines[0].inlines[0]");
 }
 
+BLITZ_MD_TEST(document_equivalence_merges_adjacent_emphasis_and_compares_mixed_wrappers) {
+    const std::array<Inline, 1> first{Text{"a"}}, second{Text{"b"}}, joined{Text{"ab"}};
+    const std::array<Inline, 2> adjacent_emphasis{Emphasis{first}, Emphasis{second}};
+    const std::array<Inline, 2> adjacent_strong{StrongEmphasis{first}, StrongEmphasis{second}};
+    const std::array<Inline, 1> emphasis{Emphasis{joined}}, strong{StrongEmphasis{joined}};
+    equal(Paragraph{adjacent_emphasis}, Paragraph{emphasis});
+    equal(Paragraph{strong}, Paragraph{adjacent_strong});
+
+    const std::array<Inline, 1> strong_outside{StrongEmphasis{adjacent_emphasis}};
+    const std::array<Inline, 1> emphasis_outside{Emphasis{strong}};
+    equal(Paragraph{strong_outside}, Paragraph{emphasis_outside});
+    equal(Paragraph{emphasis_outside}, Paragraph{strong_outside});
+
+    const std::array<Inline, 2> partial_children{StrongEmphasis{first}, Text{"b"}};
+    const std::array<Inline, 1> partial{Emphasis{partial_children}};
+    unequal(Paragraph{strong_outside}, Paragraph{partial}, "document.blocks[0].inlines[0]");
+}
+
 BLITZ_MD_TEST(document_equivalence_normalizes_only_asterisk_escapes) {
     const std::array<Inline, 1> star{Text{"a*b"}};
     const std::array<Inline, 1> escaped_star{Text{"a\\*b"}};
