@@ -55,7 +55,7 @@ BLITZ_MD_TEST(document_equivalence_flattens_only_matching_emphasis) {
     equal(Paragraph{nested_strong}, Paragraph{strong});
 
     const std::array<Inline, 1> mixed{StrongEmphasis{emphasis}};
-    unequal(Paragraph{mixed}, Paragraph{strong}, "document.blocks[0].inlines[0].inlines[0]");
+    unequal(Paragraph{mixed}, Paragraph{strong}, "document.blocks[0].inlines[0]");
 }
 
 BLITZ_MD_TEST(document_equivalence_merges_adjacent_emphasis_and_compares_mixed_wrappers) {

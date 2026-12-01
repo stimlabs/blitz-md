@@ -1,5 +1,7 @@
 #include "document_equivalence.hpp"
 
+#include "inline_emphasis.hpp"
+
 #include <algorithm>
 #include <type_traits>
 #include <vector>
@@ -101,82 +103,7 @@ Difference compare_lines(std::span<const std::string_view> input,
         });
 }
 
-// A text run can span several Text nodes and soft breaks. Keep the path of
-// each contributing node so a mismatch still points into the original tree.
-struct InlinePart {
-    const Inline* node;
-    std::string path;
-};
-
-const std::span<const Inline>* emphasis_children(const Inline& node) {
-    if (const auto* emphasis = std::get_if<Emphasis>(&node)) {
-        return &emphasis->children;
-    }
-    if (const auto* strong = std::get_if<StrongEmphasis>(&node)) {
-        return &strong->children;
-    }
-    return nullptr;
-}
-
-void collect_parts(std::vector<InlinePart>& parts, std::span<const Inline> children,
-                   const std::string& path, std::size_t parent = std::variant_npos) {
-    for (std::size_t index = 0; index < children.size(); ++index) {
-        const auto& child = children[index];
-        auto location = indexed(path, ".inlines", index);
-        if (child.index() == parent) {
-            collect_parts(parts, *emphasis_children(child), location, parent);
-        } else {
-            parts.push_back({&child, std::move(location)});
-        }
-    }
-}
-
-std::vector<InlinePart> read_emphasis(const std::vector<InlinePart>& parts, std::size_t& index) {
-    std::vector<InlinePart> children;
-    const auto kind = parts[index].node->index();
-    do {
-        const auto& part = parts[index++];
-        collect_parts(children, *emphasis_children(*part.node), part.path, kind);
-    } while (index < parts.size() && parts[index].node->index() == kind);
-    return children;
-}
-
-bool fully_wrapped(const std::vector<InlinePart>& children) {
-    if (children.empty() || !emphasis_children(*children.front().node)) {
-        return false;
-    }
-    const auto kind = children.front().node->index();
-    return std::all_of(children.begin(), children.end(),
-        [kind](const InlinePart& child) { return child.node->index() == kind; });
-}
-
-// Consecutive wrappers that cover the entire span commute and repeat idempotently.
-void unwrap_emphasis(std::vector<InlinePart>& children) {
-    while (fully_wrapped(children)) {
-        std::size_t index = 0;
-        children = read_emphasis(children, index);
-    }
-}
-
-// Group spans covered by both kinds of emphasis regardless of wrapper order.
-std::vector<InlinePart> read_mixed_emphasis(const std::vector<InlinePart>& parts,
-                                          std::size_t& index) {
-    std::vector<InlinePart> contents;
-    while (index < parts.size() && emphasis_children(*parts[index].node)) {
-        const auto& part = parts[index];
-        std::vector<InlinePart> children;
-        collect_parts(children, *emphasis_children(*part.node), part.path, part.node->index());
-        if (!fully_wrapped(children)) {
-            break;
-        }
-        unwrap_emphasis(children);
-        for (auto& child : children) {
-            contents.push_back(std::move(child));
-        }
-        ++index;
-    }
-    return contents;
-}
+using detail::InlinePart;
 
 struct TextRun {
     std::string bytes;
@@ -191,6 +118,9 @@ TextRun read_text(const std::vector<InlinePart>& parts, std::size_t start, bool 
     bool strip_leading = after_hard_break;
     std::size_t soft_break_end = 0;
     for (; run.next < parts.size(); ++run.next) {
+        if (parts[run.next].styles) {
+            break;
+        }
         const auto& node = *parts[run.next].node;
         if (const auto* text = std::get_if<Text>(&node)) {
             auto source = strip_leading ? trim_start(text->source) : text->source;
@@ -277,30 +207,15 @@ Difference compare_parts(const std::vector<InlinePart>& left, const std::vector<
         const auto& lhs = *left[i].node;
         const auto& rhs = *right[j].node;
         const auto& location = left[i].path;
-        if (emphasis_children(lhs) && emphasis_children(rhs)) {
-            auto next_i = i;
-            auto next_j = j;
-            auto a_mixed = read_mixed_emphasis(left, next_i);
-            auto b_mixed = read_mixed_emphasis(right, next_j);
-            if (next_i != i && next_j != j &&
-                (next_i - i > 1 || next_j - j > 1) &&
-                !compare_parts(a_mixed, b_mixed)) {
-                i = next_i;
-                j = next_j;
-                after_hard_break = false;
-                continue;
-            }
-            auto a_children = read_emphasis(left, i);
-            auto b_children = read_emphasis(right, j);
-            if (fully_wrapped(a_children) && fully_wrapped(b_children)) {
-                unwrap_emphasis(a_children);
-                unwrap_emphasis(b_children);
-            } else if (lhs.index() != rhs.index()) {
-                return location;
-            }
-            if (auto difference = compare_parts(a_children, b_children)) {
+        if (left[i].styles != right[j].styles) {
+            return location;
+        }
+        if (left[i].styles) {
+            if (auto difference = compare_parts(left[i].children, right[j].children)) {
                 return difference;
             }
+            ++i;
+            ++j;
             after_hard_break = false;
             continue;
         }
@@ -334,10 +249,8 @@ Difference compare_parts(const std::vector<InlinePart>& left, const std::vector<
 
 Difference compare_inlines(std::span<const Inline> input, std::span<const Inline> output,
                            const std::string& path, bool trim_trailing) {
-    std::vector<InlinePart> left, right;
-    collect_parts(left, input, path);
-    collect_parts(right, output, path);
-    return compare_parts(left, right, trim_trailing);
+    return compare_parts(detail::collect_inlines(input, path),
+                         detail::collect_inlines(output, path), trim_trailing);
 }
 
 std::string row_source(std::string_view source) {

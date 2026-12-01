@@ -233,3 +233,10 @@ BLITZ_MD_TEST(inline_emphasis_merges_mixed_wrappers_over_the_same_content) {
     check_inline("***a***__*b*__", "***ab***", "ES");
     check_inline("__*a*__***b***", "***ab***", "SE");
 }
+
+BLITZ_MD_TEST(inline_emphasis_merges_the_style_shared_at_a_boundary) {
+    check_inline("__*a*__*b*", "***a**b*", "SE");
+    check_inline("*a*__*b*__", "*a**b***", "ES");
+    check_inline("_**a**_**b**", "***a*b**", "ES");
+    check_inline("**a**_**b**_", "**a*b***", "SE");
+}

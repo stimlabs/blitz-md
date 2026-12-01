@@ -1,5 +1,6 @@
 #include "formatting/inline.hpp"
 
+#include "inline_emphasis.hpp"
 #include "matching/inline.hpp"
 
 #include <algorithm>
@@ -38,15 +39,19 @@ struct InlineOutput {
     }
 };
 
-struct PreviousEmphasis {
-    std::size_t kind = std::variant_npos;
-    std::size_t width = 0;
-};
+void write_inlines(const std::vector<detail::InlinePart>& children, InlineOutput& output) {
+    for (const auto& part : children) {
+        if (part.styles) {
+            const auto marker = std::string_view("***").substr(0, part.styles);
+            output.after_soft_break = false;
+            output.write(marker, Star::delimiter);
+            write_inlines(part.children, output);
+            output.write(marker, Star::delimiter);
+            output.after_soft_break = false;
+            continue;
+        }
 
-void write_inlines(std::span<const Inline> children, InlineOutput& output,
-                   PreviousEmphasis& previous,
-                   std::size_t parent = std::variant_npos) {
-    for (const auto& child : children) {
+        const auto& child = *part.node;
         const bool strip_leading = output.after_soft_break;
         output.after_soft_break = std::holds_alternative<SoftBreak>(child);
         std::visit([&](const auto& node) {
@@ -60,51 +65,6 @@ void write_inlines(std::span<const Inline> children, InlineOutput& output,
                 if (!source.empty()) {
                     output.write_text(source);
                 }
-            } else if constexpr (std::is_same_v<T, Emphasis> || std::is_same_v<T, StrongEmphasis>) {
-                constexpr auto size = std::is_same_v<T, Emphasis> ? 1 : 2;
-                const bool nested = child.index() == parent;
-                const auto marker = std::string_view("**", size);
-                if (nested) {
-                    output.after_soft_break = strip_leading;
-                    write_inlines(node.children, output, previous, parent);
-                    return;
-                }
-                auto contents = node.children;
-                auto inner_kind = child.index();
-                std::string_view inner_marker;
-                // Wrappers over the same contents need at most one marker of each kind.
-                while (contents.size() == 1) {
-                    const auto& inner = contents.front();
-                    if (const auto* emphasis = std::get_if<Emphasis>(&inner)) {
-                        contents = emphasis->children;
-                    } else if (const auto* strong = std::get_if<StrongEmphasis>(&inner)) {
-                        contents = strong->children;
-                    } else {
-                        break;
-                    }
-                    inner_kind = inner.index();
-                    if (inner_kind != child.index()) {
-                        inner_marker = std::is_same_v<T, Emphasis> ? "**" : "*";
-                    }
-                }
-                const auto width = marker.size() + inner_marker.size();
-                const bool both_mixed = previous.width == 3 && width == 3;
-                if (both_mixed || previous.kind == child.index()) {
-                    // Coextensive wrappers on both spans share the whole boundary.
-                    const auto shared_width = previous.width == width ? width : marker.size();
-                    output.bytes.resize(output.bytes.size() - shared_width);
-                    output.stars.resize(output.bytes.size());
-                    output.write(std::string_view("***").substr(0, width - shared_width),
-                                 Star::delimiter);
-                } else {
-                    output.write(marker, Star::delimiter);
-                    output.write(inner_marker, Star::delimiter);
-                }
-                PreviousEmphasis previous_child;
-                write_inlines(contents, output, previous_child, inner_kind);
-                output.write(inner_marker, Star::delimiter);
-                output.write(marker, Star::delimiter);
-                previous = {child.index(), width};
             } else if constexpr (std::is_same_v<T, SoftBreak>) {
                 output.write(" ");
             } else if constexpr (std::is_same_v<T, HardBreak>) {
@@ -135,10 +95,6 @@ void write_inlines(std::span<const Inline> children, InlineOutput& output,
                 throw std::logic_error("unsupported inline node");
             }
         }, child);
-        if (!std::holds_alternative<Emphasis>(child) &&
-            !std::holds_alternative<StrongEmphasis>(child)) {
-            previous = {};
-        }
     }
 }
 
@@ -205,8 +161,7 @@ void escape_literal_stars(InlineOutput& output) {
 
 void format_inline(std::span<const Inline> children, ByteOutput& output) {
     InlineOutput candidate;
-    PreviousEmphasis previous;
-    write_inlines(children, candidate, previous);
+    write_inlines(detail::collect_inlines(children), candidate);
     escape_literal_stars(candidate);
     if (!candidate.bytes.empty()) {
         output.write(candidate.bytes);
