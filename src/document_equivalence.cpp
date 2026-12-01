@@ -1,5 +1,6 @@
 #include "document_equivalence.hpp"
 
+#include <algorithm>
 #include <type_traits>
 #include <vector>
 
@@ -140,6 +141,23 @@ std::vector<InlinePart> read_emphasis(const std::vector<InlinePart>& parts, std:
     return children;
 }
 
+bool fully_wrapped(const std::vector<InlinePart>& children) {
+    if (children.empty() || !emphasis_children(*children.front().node)) {
+        return false;
+    }
+    const auto kind = children.front().node->index();
+    return std::all_of(children.begin(), children.end(),
+        [kind](const InlinePart& child) { return child.node->index() == kind; });
+}
+
+// Consecutive wrappers that cover the entire span commute and repeat idempotently.
+void unwrap_emphasis(std::vector<InlinePart>& children) {
+    while (fully_wrapped(children)) {
+        std::size_t index = 0;
+        children = read_emphasis(children, index);
+    }
+}
+
 struct TextRun {
     std::string bytes;
     std::vector<std::size_t> origins;
@@ -242,21 +260,11 @@ Difference compare_parts(const std::vector<InlinePart>& left, const std::vector<
         if (emphasis_children(lhs) && emphasis_children(rhs)) {
             auto a_children = read_emphasis(left, i);
             auto b_children = read_emphasis(right, j);
-            if (lhs.index() != rhs.index()) {
-                const auto wraps_only = [](const auto& children, std::size_t kind) {
-                    for (const auto& child : children) {
-                        if (child.node->index() != kind) {
-                            return false;
-                        }
-                    }
-                    return !children.empty();
-                };
-                if (!wraps_only(a_children, rhs.index()) || !wraps_only(b_children, lhs.index())) {
-                    return location;
-                }
-                std::size_t a_inner = 0, b_inner = 0;
-                a_children = read_emphasis(a_children, a_inner);
-                b_children = read_emphasis(b_children, b_inner);
+            if (fully_wrapped(a_children) && fully_wrapped(b_children)) {
+                unwrap_emphasis(a_children);
+                unwrap_emphasis(b_children);
+            } else if (lhs.index() != rhs.index()) {
+                return location;
             }
             if (auto difference = compare_parts(a_children, b_children)) {
                 return difference;

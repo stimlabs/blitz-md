@@ -71,8 +71,28 @@ void write_inlines(std::span<const Inline> children, InlineOutput& output,
                 } else {
                     output.write(marker, Star::delimiter);
                 }
+                auto contents = node.children;
+                auto inner_kind = child.index();
+                std::string_view inner_marker;
+                // Wrappers over the same contents need at most one marker of each kind.
+                while (contents.size() == 1) {
+                    const auto& inner = contents.front();
+                    if (const auto* emphasis = std::get_if<Emphasis>(&inner)) {
+                        contents = emphasis->children;
+                    } else if (const auto* strong = std::get_if<StrongEmphasis>(&inner)) {
+                        contents = strong->children;
+                    } else {
+                        break;
+                    }
+                    inner_kind = inner.index();
+                    if (inner_kind != child.index()) {
+                        inner_marker = std::is_same_v<T, Emphasis> ? "**" : "*";
+                    }
+                }
+                output.write(inner_marker, Star::delimiter);
                 auto previous_child = std::variant_npos;
-                write_inlines(node.children, output, previous_child, child.index());
+                write_inlines(contents, output, previous_child, inner_kind);
+                output.write(inner_marker, Star::delimiter);
                 output.write(marker, Star::delimiter);
             } else if constexpr (std::is_same_v<T, SoftBreak>) {
                 output.write(" ");
