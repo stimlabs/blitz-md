@@ -88,7 +88,8 @@ void write_inlines(std::span<const Inline> children, InlineOutput& output,
                     }
                 }
                 const auto width = marker.size() + inner_marker.size();
-                if (previous.kind == child.index()) {
+                const bool both_mixed = previous.width == 3 && width == 3;
+                if (both_mixed || previous.kind == child.index()) {
                     // Coextensive wrappers on both spans share the whole boundary.
                     const auto shared_width = previous.width == width ? width : marker.size();
                     output.bytes.resize(output.bytes.size() - shared_width);
