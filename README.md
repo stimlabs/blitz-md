@@ -36,10 +36,11 @@ Pass exactly one of `--check` and `--write`. Pass files or directories as litera
 
 - Use LF (`\n`) line endings and remove a leading UTF-8 byte order mark.
 - Start the file without blank lines, separate consecutive blocks with exactly one blank line except within tight lists, and end each nonempty file with exactly one newline. A file containing only whitespace becomes empty.
-- Strip trailing whitespace outside code blocks, HTML blocks, code spans, link titles, and inline HTML. Write hard line breaks with a trailing backslash.
+- Strip trailing whitespace outside code blocks, HTML blocks, code spans, link and image targets, and inline HTML. Write hard line breaks with a trailing backslash.
 - Keep tabs in content as written. Write indentation that marks block structure, such as container prefixes and the indentation of indented code, with spaces.
 - Copy YAML front matter as written. Front matter starts when the first line is exactly `---` and ends with the next line that is exactly `---` or `...`. Without a closing line, the file is formatted as plain Markdown.
 - Copy HTML blocks, inline HTML, autolinks, link reference definitions, backslash escapes, and entity references as written.
+- Format link and image labels like other inline content, and copy their targets, such as `(/url "title")` or `[ref]`, as written. Copy a collapsed or shortcut reference's label as written when formatting it would change which definition it names, as in `[_foo_]`.
 - Keep each paragraph on one line, LaTeX-style. Preserve hard line breaks and line endings inside code spans, link titles, and inline HTML. After a line ending inside a code span, link title, or inline HTML, keep the next line's leading whitespace as written. After a hard break, keep it only where removing it would start a block, for example a line indented as `    # text` that would otherwise become a heading.
 - Use `#` headings, including for headings originally written with underlines. Put one space after the opening hashes, omit closing hashes, and separate headings from surrounding content with blank lines.
 - Use `***` for thematic breaks and separate them from surrounding content with blank lines. Unlike `---`, it can't be read as a heading underline when no blank line separates it from a paragraph, as in a tight list item.

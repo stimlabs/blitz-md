@@ -33,7 +33,7 @@ The first implementation uses CommonMark. It also recognizes YAML front matter a
 
 The block parser reads one line at a time, tracking open containers and the current block. It uses context to continue, start, or reclassify blocks. Fenced code is captured as literal text. HTML blocks and link reference definitions are captured as source lines. Blank lines can mark separate paragraphs within a list item, and the parser preserves those boundaries. It also records whether each list is tight or loose.
 
-The inline parser runs on paragraph, heading, and table cell content once its block structure is known. It recognizes escapes, entity references, code spans, links, autolinks, and inline HTML, resolves emphasis delimiters, and distinguishes soft and hard line breaks. Line endings inside code spans, link titles, and inline HTML belong to those nodes and are not breaks. It resolves reference links against the link reference definitions collected by the block parser. Together the parsers build the shared document model.
+The inline parser runs on paragraph, heading, and table cell content once its block structure is known. It recognizes escapes, entity references, code spans, links, autolinks, and inline HTML, resolves emphasis delimiters, and distinguishes soft and hard line breaks. Line endings inside code spans, link titles, and inline HTML belong to those nodes and are not breaks. It resolves reference links against the link reference definitions collected by the block parser. Until the block parser collects them, callers pass the definitions' labels to the inline matcher. Together the parsers build the shared document model.
 
 ## Document model
 
@@ -60,7 +60,7 @@ A `Document` owns the input bytes and a `std::pmr::monotonic_buffer_resource` ar
 | Emphasis or strong emphasis | Inline children                                                                             |
 | Code span                   | Literal code, including line endings, and the number of backticks in each delimiter        |
 | Soft or hard break          | None. Each has its own tag.                                                                 |
-| Link or image               | Inline label and preserved target syntax                                                    |
+| Link or image               | Inline label, target syntax as written, and the label source of collapsed or shortcut links |
 | Verbatim inline             | Source bytes of an autolink or inline HTML, for example `<https://example.com>` or `<span>` |
 
 Blockquotes and list items use the same block span type as the document. A one-line list is a list with one item containing one paragraph. Emphasis can hold other inline nodes, including nested emphasis. Child spans allow nesting at any depth while keeping node sizes fixed.

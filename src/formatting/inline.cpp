@@ -1,7 +1,6 @@
 #include "formatting/inline.hpp"
 
 #include "inline_emphasis.hpp"
-#include "matching/inline.hpp"
 
 #include <algorithm>
 #include <stdexcept>
@@ -38,6 +37,40 @@ struct InlineOutput {
         }
     }
 };
+
+void write_inlines(const std::vector<detail::InlinePart>& children, InlineOutput& output);
+
+std::string join_lines(std::span<const std::string_view> lines) {
+    std::string result;
+    for (const auto line : lines) {
+        result += line;
+    }
+    return result;
+}
+
+void write_link(std::string_view opening, std::span<const Inline> label,
+                std::span<const std::string_view> target,
+                std::span<const std::string_view> reference_label, InlineOutput& output) {
+    output.write(opening);
+    const auto label_start = output.bytes.size();
+    output.after_soft_break = false;
+    write_inlines(detail::collect_inlines(label), output);
+    // A collapsed or shortcut reference must keep naming the same definition.
+    if (!reference_label.empty()) {
+        const auto source = join_lines(reference_label);
+        const auto formatted = std::string_view(output.bytes).substr(label_start);
+        if (normalize_link_label(formatted) != normalize_link_label(source)) {
+            output.bytes.resize(label_start);
+            output.stars.resize(label_start);
+            output.write(source);
+        }
+    }
+    output.write("]");
+    for (const auto line : target) {
+        output.write(line);
+    }
+    output.after_soft_break = false;
+}
 
 void write_inlines(const std::vector<detail::InlinePart>& children, InlineOutput& output) {
     for (const auto& part : children) {
@@ -87,6 +120,10 @@ void write_inlines(const std::vector<detail::InlinePart>& children, InlineOutput
                     output.write(line);
                 }
                 write_fence();
+            } else if constexpr (std::is_same_v<T, Link>) {
+                write_link("[", node.label, node.target, node.reference_label, output);
+            } else if constexpr (std::is_same_v<T, Image>) {
+                write_link("![", node.label, node.target, node.reference_label, output);
             } else if constexpr (std::is_same_v<T, VerbatimInline>) {
                 for (const auto line : node.source) {
                     output.write(line);
@@ -108,14 +145,18 @@ void mark_text(std::span<const Inline> nodes, std::string_view source,
             mark_text(emphasis->children, source, is_text);
         } else if (const auto* strong = std::get_if<StrongEmphasis>(&node)) {
             mark_text(strong->children, source, is_text);
+        } else if (const auto* link = std::get_if<Link>(&node)) {
+            mark_text(link->label, source, is_text);
+        } else if (const auto* image = std::get_if<Image>(&node)) {
+            mark_text(image->label, source, is_text);
         }
     }
 }
 
-bool escape_conflicting_stars(InlineOutput& output) {
+bool escape_conflicting_stars(InlineOutput& output, const LinkReferenceLabels& references) {
     std::pmr::monotonic_buffer_resource arena;
     std::vector<bool> is_text(output.bytes.size());
-    mark_text(match_inline(output.bytes, arena), output.bytes, is_text);
+    mark_text(match_inline(output.bytes, arena, references), output.bytes, is_text);
 
     for (std::size_t start = 0; start < output.stars.size();) {
         if (output.stars[start] == Star::ordinary) {
@@ -152,17 +193,18 @@ bool escape_conflicting_stars(InlineOutput& output) {
     return false;
 }
 
-void escape_literal_stars(InlineOutput& output) {
-    while (output.has_literal_star && escape_conflicting_stars(output)) {
+void escape_literal_stars(InlineOutput& output, const LinkReferenceLabels& references) {
+    while (output.has_literal_star && escape_conflicting_stars(output, references)) {
     }
 }
 
 } // namespace
 
-void format_inline(std::span<const Inline> children, ByteOutput& output) {
+void format_inline(std::span<const Inline> children, ByteOutput& output,
+                   const LinkReferenceLabels& references) {
     InlineOutput candidate;
     write_inlines(detail::collect_inlines(children), candidate);
-    escape_literal_stars(candidate);
+    escape_literal_stars(candidate, references);
     if (!candidate.bytes.empty()) {
         output.write(candidate.bytes);
     }
