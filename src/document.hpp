@@ -49,12 +49,16 @@ struct HardBreak {
 
 struct Link {
     std::span<const Inline> label;
-    std::span<const std::string_view> target;
+    std::span<const std::string_view> target; // Empty for a shortcut reference.
+    // Collapsed and shortcut references name their definition with this label source.
+    std::span<const std::string_view> reference_label{};
 };
 
 struct Image {
     std::span<const Inline> label;
-    std::span<const std::string_view> target;
+    std::span<const std::string_view> target; // Empty for a shortcut reference.
+    // Collapsed and shortcut references name their definition with this label source.
+    std::span<const std::string_view> reference_label{};
 };
 
 struct VerbatimInline {

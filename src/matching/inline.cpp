@@ -420,12 +420,223 @@ void resolve_emphasis(InlineList& nodes, std::list<Delimiter>& delimiters,
     }
 }
 
+bool label_space(char byte) {
+    return byte == ' ' || byte == '\t' || byte == '\r' || byte == '\n';
+}
+
+// Returns the size of the link label that starts with '[' at the start of source, or 0.
+std::size_t link_label_size(string_view source) {
+    constexpr std::size_t max_inner_size = 999;
+    bool blank = true;
+    for (std::size_t i = 1; i < source.size() && i <= max_inner_size + 1; ++i) {
+        const char byte = source[i];
+        if (byte == '[') {
+            return 0;
+        }
+        if (byte == ']') {
+            return blank ? 0 : i + 1;
+        }
+        blank = blank && label_space(byte);
+        if (byte == '\\' && i + 1 < source.size() && punctuation(source[i + 1])) {
+            ++i;
+        }
+    }
+    return 0;
+}
+
+// Skips spaces and tabs, including up to one line ending.
+std::size_t link_space_size(string_view source) {
+    auto tail = source;
+    skip_tag_space(tail);
+    return source.size() - tail.size();
+}
+
+std::optional<std::size_t> link_destination_size(string_view source) {
+    if (source.starts_with('<')) {
+        for (std::size_t i = 1; i < source.size(); ++i) {
+            const char byte = source[i];
+            if (byte == '>') {
+                return i + 1;
+            }
+            if (byte == '<' || byte == '\r' || byte == '\n') {
+                return std::nullopt;
+            }
+            if (byte == '\\' && i + 1 < source.size() && punctuation(source[i + 1])) {
+                ++i;
+            }
+        }
+        return std::nullopt;
+    }
+
+    constexpr std::size_t max_nesting = 32;
+    std::size_t nesting = 0;
+    for (std::size_t i = 0; i < source.size(); ++i) {
+        const auto byte = static_cast<unsigned char>(source[i]);
+        if (byte == '\\' && i + 1 < source.size() && punctuation(source[i + 1])) {
+            ++i;
+        } else if (byte == '(') {
+            if (++nesting > max_nesting) {
+                return std::nullopt;
+            }
+        } else if (byte == ')' || byte <= ' ' || byte == 0x7f) {
+            if (byte == ')' && nesting > 0) {
+                --nesting;
+                continue;
+            }
+            if (nesting > 0 || (i == 0 && byte != ')')) {
+                return std::nullopt;
+            }
+            return i;
+        }
+    }
+    return std::nullopt;
+}
+
+std::size_t link_title_size(string_view source) {
+    if (source.empty()) {
+        return 0;
+    }
+    const char opening = source.front();
+    const char closing = opening == '(' ? ')' : opening;
+    if (opening != '"' && opening != '\'' && opening != '(') {
+        return 0;
+    }
+    for (std::size_t i = 1; i < source.size(); ++i) {
+        const char byte = source[i];
+        if (byte == closing) {
+            return i + 1;
+        }
+        if (opening == '(' && byte == '(') {
+            return 0;
+        }
+        if (byte == '\\' && i + 1 < source.size() && punctuation(source[i + 1])) {
+            ++i;
+        }
+    }
+    return 0;
+}
+
+// Returns the size of an inline link target "(destination title)", or 0.
+std::size_t inline_target_size(string_view source) {
+    std::size_t size = 1 + link_space_size(source.substr(1));
+    const auto destination = link_destination_size(source.substr(size));
+    if (!destination) {
+        return 0;
+    }
+    size += *destination;
+    const auto space = link_space_size(source.substr(size));
+    if (space > 0) {
+        size += space;
+        if (const auto title = link_title_size(source.substr(size))) {
+            size += title;
+            size += link_space_size(source.substr(size));
+        }
+    }
+    return size < source.size() && source[size] == ')' ? size + 1 : 0;
+}
+
+struct LinkTarget {
+    std::size_t end = 0;
+    string_view reference_label; // Set for collapsed and shortcut references.
+};
+
+// Matches the target after the ']' at close for a label that starts at label_start.
+std::optional<LinkTarget> link_target(string_view content, std::size_t label_start,
+                                      std::size_t close,
+                                      const LinkReferenceLabels& references) {
+    const auto after = content.substr(close + 1);
+    if (after.starts_with('(')) {
+        if (const auto size = inline_target_size(after)) {
+            return LinkTarget{close + 1 + size, {}};
+        }
+    }
+    if (const auto size = link_label_size(after)) {
+        if (!references.contains(after.substr(1, size - 2))) {
+            return std::nullopt;
+        }
+        return LinkTarget{close + 1 + size, {}};
+    }
+
+    const auto label = content.substr(label_start, close - label_start);
+    if (link_label_size(content.substr(label_start - 1)) != label.size() + 2 ||
+        !references.contains(label)) {
+        return std::nullopt;
+    }
+    return LinkTarget{close + 1 + (after.starts_with("[]") ? 2 : 0), label};
+}
+
+struct Bracket {
+    InlineList::iterator text;
+    std::size_t label_start;
+    bool image;
+};
+
+// Replaces the bracket's text and the label nodes after it with a link or image.
+void close_link(InlineList& nodes, std::list<Delimiter>& delimiters, const Bracket& bracket,
+                std::span<const string_view> target, std::span<const string_view> reference_label,
+                std::pmr::monotonic_buffer_resource& arena) {
+    auto first = delimiters.end();
+    while (first != delimiters.begin() && std::prev(first)->position >= bracket.label_start) {
+        --first;
+    }
+    std::list<Delimiter> label_delimiters;
+    label_delimiters.splice(label_delimiters.end(), delimiters, first, delimiters.end());
+    resolve_emphasis(nodes, label_delimiters, arena);
+
+    std::vector<Inline> label;
+    for (auto node = std::next(bracket.text); node != nodes.end(); ++node) {
+        append_node(label, *node);
+    }
+    nodes.erase(std::next(bracket.text), nodes.end());
+    const auto children = store(label, arena);
+    if (bracket.image) {
+        *bracket.text = Image{children, target, reference_label};
+    } else {
+        *bracket.text = Link{children, target, reference_label};
+    }
+}
+
 } // namespace
 
+std::string normalize_link_label(string_view label) {
+    std::string result;
+    bool pending_space = false;
+    for (const char byte : label) {
+        if (label_space(byte)) {
+            pending_space = !result.empty();
+            continue;
+        }
+        if (pending_space) {
+            result += ' ';
+            pending_space = false;
+        }
+        result += byte >= 'A' && byte <= 'Z' ? static_cast<char>(byte - 'A' + 'a') : byte;
+    }
+    return result;
+}
+
+LinkReferenceLabels::LinkReferenceLabels(std::initializer_list<string_view> labels) {
+    for (const auto label : labels) {
+        add(label);
+    }
+}
+
+void LinkReferenceLabels::add(string_view label) {
+    normalized_.insert(normalize_link_label(label));
+}
+
+bool LinkReferenceLabels::contains(string_view label) const {
+    return !normalized_.empty() && normalized_.contains(normalize_link_label(label));
+}
+
 std::span<const Inline> match_inline(string_view content,
-                                     std::pmr::monotonic_buffer_resource& arena) {
+                                     std::pmr::monotonic_buffer_resource& arena,
+                                     const LinkReferenceLabels& references) {
     InlineList nodes;
     std::list<Delimiter> delimiters;
+    std::vector<Bracket> brackets;
+    // Link openers below this stack index are inactive, because links cannot contain links.
+    std::size_t link_floor = 0;
     std::optional<TickRuns> tick_runs;
     HtmlClosers html_closers;
     std::size_t text_start = 0;
@@ -465,6 +676,33 @@ std::span<const Inline> match_inline(string_view content,
             nodes.emplace_back(Text{tail.substr(0, size)});
             delimiters.push_back(delimiter_at(std::prev(nodes.end()), content, pos, size));
             pos += size;
+            text_start = pos;
+        } else if (tail.starts_with('[') || tail.starts_with("![")) {
+            const std::size_t size = tail.front() == '!' ? 2 : 1;
+            flush_text(pos);
+            nodes.emplace_back(Text{tail.substr(0, size)});
+            brackets.push_back({std::prev(nodes.end()), pos + size, size == 2});
+            pos += size;
+            text_start = pos;
+        } else if (tail.starts_with(']') && !brackets.empty()) {
+            const auto bracket = brackets.back();
+            const bool active = bracket.image || brackets.size() > link_floor;
+            brackets.pop_back();
+            link_floor = std::min(link_floor, brackets.size());
+            const auto target = active
+                ? link_target(content, bracket.label_start, pos, references) : std::nullopt;
+            if (!target) {
+                ++pos;
+                continue;
+            }
+            flush_text(pos);
+            close_link(nodes, delimiters, bracket,
+                       source_lines(content.substr(pos + 1, target->end - pos - 1), arena),
+                       source_lines(target->reference_label, arena), arena);
+            if (!bracket.image) {
+                link_floor = brackets.size();
+            }
+            pos = target->end;
             text_start = pos;
         } else if (tail.starts_with(backtick)) {
             const auto size = tick_run(tail);
