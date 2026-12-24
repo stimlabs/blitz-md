@@ -7,7 +7,9 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 
 add_library(blitz-md-document STATIC
     src/document_equivalence.cpp
+    src/matching/blocks.cpp
     src/matching/inline.cpp
+    src/formatting/blocks.cpp
     src/formatting/inline.cpp)
 target_include_directories(blitz-md-document PUBLIC src)
 

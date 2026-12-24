@@ -1,4 +1,5 @@
 #include "matching/inline.hpp"
+#include "matching/common.hpp"
 #include "matching/unicode_case_folding.hpp"
 #include "matching/unicode_punctuation.hpp"
 
@@ -6,7 +7,6 @@
 #include <list>
 #include <memory>
 #include <optional>
-#include <type_traits>
 #include <unordered_map>
 #include <vector>
 
@@ -23,18 +23,6 @@ bool alpha(char byte) {
 
 bool alnum(char byte) {
     return alpha(byte) || (byte >= '0' && byte <= '9');
-}
-
-bool punctuation(char byte) {
-    return (byte >= '!' && byte <= '/') || (byte >= ':' && byte <= '@') ||
-           (byte >= '[' && byte <= backtick) || (byte >= '{' && byte <= '~');
-}
-
-std::size_t line_ending_size(string_view source) {
-    if (source.starts_with("\r\n")) {
-        return 2;
-    }
-    return source.starts_with('\n') || source.starts_with('\r') ? 1 : 0;
 }
 
 void skip_horizontal_space(string_view& source) {
@@ -95,7 +83,9 @@ bool consume_attribute(string_view& source) {
     return true;
 }
 
-std::size_t tag_size(string_view source) {
+} // namespace
+
+std::size_t html_tag_size(string_view source) {
     auto tail = source.substr(1);
     const bool closing = consume(tail, '/');
     if (tail.empty() || !alpha(tail.front())) {
@@ -118,6 +108,8 @@ std::size_t tag_size(string_view source) {
         }
     }
 }
+
+namespace {
 
 bool email_address(string_view address) {
     const auto at = address.find('@');
@@ -208,20 +200,7 @@ std::size_t verbatim_size(string_view content, std::size_t start, HtmlClosers& c
     if (const auto size = autolink_size(source)) {
         return size;
     }
-    return tag_size(source);
-}
-
-// Arena spans hold only trivially destructible values.
-template<class T>
-std::span<const T> store(const std::vector<T>& values,
-                         std::pmr::monotonic_buffer_resource& arena) {
-    static_assert(std::is_trivially_destructible_v<T>);
-    if (values.empty()) {
-        return {};
-    }
-    auto* data = std::pmr::polymorphic_allocator<T>(&arena).allocate(values.size());
-    std::uninitialized_copy(values.begin(), values.end(), data);
-    return {data, values.size()};
+    return html_tag_size(source);
 }
 
 std::span<const string_view> source_lines(string_view source,
