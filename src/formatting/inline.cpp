@@ -10,6 +10,23 @@
 namespace blitz_md {
 namespace {
 
+constexpr std::size_t code_indent = 4;
+
+// Measures leading whitespace with tab stops every four columns.
+std::size_t indent_columns(std::string_view source) {
+    std::size_t columns = 0;
+    for (const char byte : source) {
+        if (byte == ' ') {
+            ++columns;
+        } else if (byte == '\t') {
+            columns += 4 - columns % 4;
+        } else {
+            break;
+        }
+    }
+    return columns;
+}
+
 enum class Star : unsigned char { ordinary, literal, delimiter };
 
 struct InlineOutput {
@@ -17,10 +34,20 @@ struct InlineOutput {
     std::vector<Star> stars;
     bool has_literal_star = false;
     bool after_soft_break = false;
+    bool after_hard_break = false;
 
     void write(std::string_view source, Star kind = Star::ordinary) {
         bytes.append(source);
         stars.resize(bytes.size(), kind);
+    }
+
+    // Writes a source line with its CRLF, CR, or LF ending, if any, as LF.
+    void write_line(std::string_view line) {
+        const auto content = line.substr(0, line.find_first_of("\r\n"));
+        write(content);
+        if (content.size() < line.size()) {
+            write("\n");
+        }
     }
 
     void write_text(std::string_view source) {
@@ -54,6 +81,7 @@ void write_link(std::string_view opening, std::span<const Inline> label,
     output.write(opening);
     const auto label_start = output.bytes.size();
     output.after_soft_break = false;
+    output.after_hard_break = false;
     write_inlines(detail::collect_inlines(label), output);
     // A collapsed or shortcut reference must keep naming the same definition.
     if (!reference_label.empty()) {
@@ -62,14 +90,17 @@ void write_link(std::string_view opening, std::span<const Inline> label,
         if (normalize_link_label(formatted) != normalize_link_label(source)) {
             output.bytes.resize(label_start);
             output.stars.resize(label_start);
-            output.write(source);
+            for (const auto line : reference_label) {
+                output.write_line(line);
+            }
         }
     }
     output.write("]");
     for (const auto line : target) {
-        output.write(line);
+        output.write_line(line);
     }
     output.after_soft_break = false;
+    output.after_hard_break = false;
 }
 
 void write_inlines(const std::vector<detail::InlinePart>& children, InlineOutput& output) {
@@ -77,23 +108,33 @@ void write_inlines(const std::vector<detail::InlinePart>& children, InlineOutput
         if (part.styles) {
             const auto marker = std::string_view("***").substr(0, part.styles);
             output.after_soft_break = false;
+            output.after_hard_break = false;
             output.write(marker, Star::delimiter);
             write_inlines(part.children, output);
             output.write(marker, Star::delimiter);
             output.after_soft_break = false;
+            output.after_hard_break = false;
             continue;
         }
 
         const auto& child = *part.node;
-        const bool strip_leading = output.after_soft_break;
+        const bool previous_soft_break = output.after_soft_break;
+        const bool previous_hard_break = output.after_hard_break;
         output.after_soft_break = std::holds_alternative<SoftBreak>(child);
+        output.after_hard_break = std::holds_alternative<HardBreak>(child);
         std::visit([&](const auto& node) {
             using T = std::decay_t<decltype(node)>;
             if constexpr (std::is_same_v<T, Text>) {
                 auto source = node.source;
-                if (strip_leading) {
+                // After a hard break, keep whitespace only where removing it could
+                // start a block, which takes at least the indentation of code.
+                if (previous_soft_break ||
+                    (previous_hard_break && indent_columns(source) < code_indent)) {
                     source.remove_prefix(std::min(source.size(), source.find_first_not_of(" \t")));
-                    output.after_soft_break = source.empty();
+                    if (source.empty()) {
+                        output.after_soft_break = previous_soft_break;
+                        output.after_hard_break = previous_hard_break;
+                    }
                 }
                 if (!source.empty()) {
                     output.write_text(source);
@@ -117,7 +158,7 @@ void write_inlines(const std::vector<detail::InlinePart>& children, InlineOutput
                 };
                 write_fence();
                 for (const auto line : node.literal) {
-                    output.write(line);
+                    output.write_line(line);
                 }
                 write_fence();
             } else if constexpr (std::is_same_v<T, Link>) {
@@ -126,7 +167,7 @@ void write_inlines(const std::vector<detail::InlinePart>& children, InlineOutput
                 write_link("![", node.label, node.target, node.reference_label, output);
             } else if constexpr (std::is_same_v<T, VerbatimInline>) {
                 for (const auto line : node.source) {
-                    output.write(line);
+                    output.write_line(line);
                 }
             } else {
                 throw std::logic_error("unsupported inline node");

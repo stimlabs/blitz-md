@@ -6,7 +6,7 @@
 - `src/cli.cpp` parses arguments, reports results, and determines the exit code.
 - `src/files.cpp` discovers Markdown files and handles reads and writes.
 - `src/matching/` contains the matching module, with block matching in `blocks.cpp` and inline matching in `inline.cpp`.
-- `src/formatting/` contains the inline formatter and the byte output interface.
+- `src/formatting/` contains the block formatter in `blocks.cpp`, the inline formatter in `inline.cpp`, and the byte output interface.
 - `src/document.hpp` defines the document model shared by the matcher and formatter.
 - `tests/` contains the test runner, the CommonMark corpus loader, and the tests.
 - `tools/generate_case_folding.py` generates the Unicode case folding table that link label matching uses.
@@ -32,7 +32,7 @@ The matcher identifies Markdown structure and captures the content needed to for
 
 The first implementation uses CommonMark. It also recognizes YAML front matter at the start of the file, and GFM pipe tables so their cells can be formatted while preserving the surrounding table syntax and spacing. Table layout formatting is reserved for a future GFM extension.
 
-The block parser reads one line at a time, tracking open containers and the current block. It uses context to continue, start, or reclassify blocks. Fenced code is captured as literal text. HTML blocks and link reference definitions are captured as source lines. Blank lines can mark separate paragraphs within a list item, and the parser preserves those boundaries. It also records whether each list is tight or loose.
+The block parser reads one line at a time, tracking open containers and the current block. It uses context to continue, start, or reclassify blocks. Fenced code is captured as literal text. HTML blocks and link reference definitions are captured as source lines. Each source line of a block keeps its line ending, except the block's last line, so a block at the end of a file without a final line ending compares equal to its formatted form. The matcher skips a leading UTF-8 byte order mark and returns an error for input that contains a NUL byte. Blank lines can mark separate paragraphs within a list item, and the parser preserves those boundaries. It also records whether each list is tight or loose.
 
 The inline parser runs on paragraph, heading, and table cell content once its block structure is known. It recognizes escapes, entity references, code spans, links, autolinks, and inline HTML, resolves emphasis delimiters, and distinguishes soft and hard line breaks. Line endings inside code spans, link titles, and inline HTML belong to those nodes and are not breaks. It resolves reference links against the link reference definitions collected by the block parser. Until the block parser collects them, callers pass the definitions' labels to the inline matcher. Together the parsers build the shared document model.
 

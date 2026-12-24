@@ -143,7 +143,7 @@ BLITZ_MD_TEST(inline_code_spans_preserve_fences_and_contents) {
     check_inline(tag_then_tick, tag_then_tick, "VT");
     const auto unmatched_then_matched = example(349);
     check_inline(unmatched_then_matched, unmatched_then_matched, "TC");
-    check_inline("a `\r\n \tx  \r y`\n \t b", "a `\r\n \tx  \r y` b", "TCsT");
+    check_inline("a `\r\n \tx  \r y`\n \t b", "a `\n \tx  \n y` b", "TCsT");
     check_inline(R"(\``code`)", R"(\``code`)", "TC");
 }
 
@@ -165,7 +165,7 @@ BLITZ_MD_TEST(inline_autolinks_and_html_are_verbatim) {
     const auto multiline_tags = example(615);
     check_inline(multiline_tags, multiline_tags, "VV");
     check_inline("x <a href=\"foo  \r\n\tbar\">\r   y",
-                 "x <a href=\"foo  \r\n\tbar\"> y", "TVsT");
+                 "x <a href=\"foo  \n\tbar\"> y", "TVsT");
     check_inline("x <!--> <!---> y", "x <!--> <!---> y", "TVTVT");
 }
 
@@ -198,6 +198,7 @@ BLITZ_MD_TEST(inline_breaks_format_with_contextual_whitespace) {
     }
     check_inline("a\t \r\n \tb\t\r c  \r\n\t d \t", "a b c\\\n\t d", "TsTsThT");
     check_inline("a\\\\\r\nb", "a\\\\ b", "TsT");
+    check_inline("a  \n   b\\\n \t c", "a\\\nb\\\n \t c", "ThThT");
     check_inline(R"(a\  )" "\nb", R"(a\\\)" "\nb", "ThT", R"(a\\)");
     check_inline(R"(a\\  )" "\r\nb", R"(a\\\)" "\nb", "ThT", R"(a\\)");
     check_inline(R"(a\ )" "\n" R"(\)" "\nb", R"(a\ \)" "\nb", "TshT", R"(a\ )");
@@ -497,7 +498,7 @@ BLITZ_MD_TEST(inline_reference_labels_keep_naming_their_definition) {
 BLITZ_MD_TEST(inline_link_titles_keep_line_endings_and_indentation) {
     const auto source = example(510);
     check_links(source, source, "L");
-    check_links("a [b](c \"d  \r\n   e\")\n  f", "a [b](c \"d  \r\n   e\") f", "TLsT");
+    check_links("a [b](c \"d  \r\n   e\")\n  f", "a [b](c \"d  \n   e\") f", "TLsT");
     check_links("![b](c 'd\n\te') [f](\n  g (h\n i))", "![b](c 'd\n\te') [f](\n  g (h\n i))", "ITL");
     check_links("[b][c\n  d]  \ne", "[b][c\n  d]\\\ne", "LhT", {"c d"});
 
