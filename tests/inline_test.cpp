@@ -4,6 +4,11 @@
 #include "matching/inline.hpp"
 #include "test_runner.hpp"
 
+#include <cstddef>
+#include <memory_resource>
+#include <string>
+#include <utility>
+
 namespace {
 
 using namespace blitz_md;
@@ -47,6 +52,28 @@ void check_inline(std::string_view source, std::string_view expected, std::strin
     const auto mismatch = document_difference(input, output);
     require(!mismatch, mismatch.value_or(""));
     require(format(rematched) == output.input, "formatting again changed the output");
+}
+
+// Counts wrappers of kind Node directly nested from the single top-level node.
+template <typename Node>
+std::size_t nesting_depth(std::span<const Inline> nodes) {
+    std::size_t depth = 0;
+    while (nodes.size() == 1) {
+        const auto* node = std::get_if<Node>(&nodes.front());
+        if (!node) {
+            break;
+        }
+        ++depth;
+        nodes = node->children;
+    }
+    return depth;
+}
+
+template <typename Node>
+void require_source_nesting(std::string_view source, std::size_t depth) {
+    std::pmr::monotonic_buffer_resource arena;
+    require(nesting_depth<Node>(match_inline(source, arena)) == depth,
+            "unexpected source nesting depth for: " + std::string(source));
 }
 
 std::string_view example(int number) {
@@ -168,6 +195,18 @@ BLITZ_MD_TEST(inline_emphasis_uses_commonmark_delimiter_runs) {
     check_inline(example(406), "*foo **bar** baz*", "E");
     check_inline(example(411), "*foo**bar**baz*", "E");
     check_inline(example(412), "*foo**bar*", "E");
+    {
+        std::pmr::monotonic_buffer_resource arena;
+        const auto nodes = match_inline(example(418), arena);
+        const auto* outer = nodes.size() == 1 ? std::get_if<Emphasis>(&nodes.front()) : nullptr;
+        require(outer && outer->children.size() == 3, "expected emphasis around three children");
+        const auto* strong = std::get_if<StrongEmphasis>(&outer->children[1]);
+        require(strong && strong->children.size() == 3, "expected strong emphasis inside emphasis");
+        const auto* inner = std::get_if<Emphasis>(&strong->children[1]);
+        require(inner && inner->children.size() == 1, "expected emphasis inside strong emphasis");
+        const auto* baz = std::get_if<Text>(&inner->children.front());
+        require(baz && baz->source == "baz", "expected emphasis around baz");
+    }
     check_inline(example(418), "*foo **bar *baz* bim** bop*", "E");
     check_inline(example(424), "**foo *bar* baz**", "S");
     check_inline(example(430), "***foo* bar**", "S");
@@ -184,17 +223,11 @@ BLITZ_MD_TEST(inline_emphasis_merges_directly_nested_nodes_of_the_same_kind) {
     check_inline(example(408), "*foo bar*", "E");
     check_inline(example(409), "*foo bar*", "E");
     for (const int number : {461, 463}) {
-        const auto source = example(number);
-        std::pmr::monotonic_buffer_resource arena;
-        const auto nodes = match_inline(source, arena);
-        require(nodes.size() == 1, "expected one outer emphasis node");
-        const auto* outer = std::get_if<Emphasis>(&nodes.front());
-        require(outer && outer->children.size() == 1 &&
-                std::holds_alternative<Emphasis>(outer->children.front()),
-                "expected a directly nested emphasis node");
-        check_inline(source, "*foo*", "E");
+        require_source_nesting<Emphasis>(example(number), 2);
+        check_inline(example(number), "*foo*", "E");
     }
-    for (const int number : {464, 465, 466}) {
+    for (const auto& [number, depth] : {std::pair<int, std::size_t>{464, 2}, {465, 2}, {466, 3}}) {
+        require_source_nesting<StrongEmphasis>(example(number), depth);
         check_inline(example(number), "**foo**", "S");
     }
     check_inline(example(468), "***foo***", "E");
