@@ -32,31 +32,64 @@ std::string block_kinds(const Document& document) {
     return result;
 }
 
+// Writes control characters and non-ASCII bytes as escapes, for failure messages.
+std::string escaped(std::string_view bytes) {
+    constexpr char digits[] = "0123456789ABCDEF";
+    std::string result;
+    for (const char byte : bytes) {
+        const auto value = static_cast<unsigned char>(byte);
+        if (byte == '\n') {
+            result += "\\n";
+        } else if (byte == '\r') {
+            result += "\\r";
+        } else if (byte == '\t') {
+            result += "\\t";
+        } else if (byte == '\\') {
+            result += "\\\\";
+        } else if (value < 0x20 || value >= 0x7F) {
+            result += "\\x";
+            result += digits[value >> 4];
+            result += digits[value & 0xF];
+        } else {
+            result += byte;
+        }
+    }
+    return result;
+}
+
 // Checks the matched structure, the formatted bytes, the equivalence of the
 // input and output documents, and that formatting the output changes nothing.
-void check_document(std::string_view source, std::string_view expected, std::string_view kinds) {
+// Every failure message starts with the label, which defaults to the source.
+void check_document(std::string_view source, std::string_view expected, std::string_view kinds,
+                    std::string_view label = {}) {
+    const std::string prefix =
+        (label.empty() ? "document \"" + escaped(source) + "\"" : std::string(label)) + ": ";
+
     Document input{std::string(source)};
-    match(input);
+    const auto error = match_blocks(input);
+    require(!error, prefix + "unexpected match error: " + error.value_or(""));
     const auto matched = block_kinds(input);
-    require(matched == kinds, "unexpected block structure: " + matched);
+    require(matched == kinds, prefix + "unexpected block structure: " + matched);
 
     Document output{format(input)};
-    require(output.input == expected, "unexpected formatted bytes: " + output.input);
+    require(output.input == expected, prefix + "unexpected formatted bytes: " + escaped(output.input));
 
-    match(output);
+    const auto output_error = match_blocks(output);
+    require(!output_error, prefix + "unexpected match error in the output: " + output_error.value_or(""));
     const auto mismatch = document_difference(input, output);
-    require(!mismatch, mismatch.value_or(""));
-    require(format(output) == output.input, "formatting again changed the output");
+    require(!mismatch, prefix + mismatch.value_or(""));
+    require(format(output) == output.input, prefix + "formatting again changed the output");
 }
 
 void check_example(int number, std::string_view expected, std::string_view kinds) {
-    check_document(corpus.get_example(number).markdown, expected, kinds);
+    const auto label = "example " + std::to_string(number);
+    check_document(corpus.get_example(number).markdown, expected, kinds, label);
 }
 
 void check_unchanged_examples(std::initializer_list<int> numbers, std::string_view kinds) {
     for (const int number : numbers) {
         const auto& source = corpus.get_example(number).markdown;
-        check_document(source, source, kinds);
+        check_document(source, source, kinds, "example " + std::to_string(number));
     }
 }
 
@@ -320,4 +353,23 @@ BLITZ_MD_TEST(blocks_front_matter_is_copied_as_written) {
     check_document("--- \na\n---\n", "***\n\n## a\n", "TH");
     check_document("\n---\na\n---\n", "***\n\n## a\n", "TH");
     check_document("# a\n---\nb\n---\n", "# a\n\n***\n\n## b\n", "HTH");
+    check_document("---\na: 1\n---", "---\na: 1\n---\n", "F");
+    check_document("---\na\n...", "---\na\n...\n", "F");
+    check_document("---\r\na\r\n---", "---\na\n---\n", "F");
+}
+
+BLITZ_MD_TEST(blocks_last_line_without_line_ending) {
+    check_document("<div>\n  a  ", "<div>\n  a  \n", "M");
+    check_document("<!-- a -->", "<!-- a -->\n", "M");
+    check_document("[a]: /u", "[a]: /u\n", "R");
+    check_document("[a]: /u\n  't'", "[a]: /u\n  't'\n", "R");
+    check_document("# a", "# a\n", "H");
+    check_document("***", "***\n", "T");
+}
+
+// Example 42 is the only example of the Precedence section, and it is a list.
+// Until lists are matched (#13), this pins its current paragraph form;
+// #13 replaces the expectation.
+BLITZ_MD_TEST(blocks_precedence_example_without_lists) {
+    check_unchanged_examples({42}, "P");
 }
