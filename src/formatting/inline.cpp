@@ -25,7 +25,7 @@ struct InlineOutput {
     }
 
     void write_text(std::string_view source) {
-        const auto start = bytes.size();
+        const std::size_t start = bytes.size();
         write(source);
         for (std::size_t i = 0; i < source.size(); ++i) {
             if (source[i] == '\\' && i + 1 < source.size() &&
