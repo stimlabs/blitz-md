@@ -407,8 +407,7 @@ void resolve_emphasis(InlineList& nodes, std::list<Delimiter>& delimiters,
         }
         const auto span = store(children, arena);
         nodes.erase(first_child, closer->text);
-        nodes.insert(closer->text, used == 2 ? Inline{StrongEmphasis{span, opener->marker}}
-                                             : Inline{Emphasis{span, opener->marker}});
+        nodes.insert(closer->text, used == 2 ? Inline{StrongEmphasis{span}} : Inline{Emphasis{span}});
         delimiters.erase(std::next(opener), closer);
         if (opening.empty()) {
             nodes.erase(opener->text);

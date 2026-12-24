@@ -74,6 +74,26 @@ BLITZ_MD_TEST(document_equivalence_merges_adjacent_emphasis_and_compares_mixed_w
     const std::array<Inline, 2> partial_children{StrongEmphasis{first}, Text{"b"}};
     const std::array<Inline, 1> partial{Emphasis{partial_children}};
     unequal(Paragraph{strong_outside}, Paragraph{partial}, "document.blocks[0].inlines[0]");
+
+    const std::array<Inline, 1> other{Text{"ac"}};
+    const std::array<Inline, 1> other_strong{StrongEmphasis{other}};
+    const std::array<Inline, 1> other_emphasis_outside{Emphasis{other_strong}};
+    unequal(Paragraph{strong_outside}, Paragraph{other_emphasis_outside},
+            "document.blocks[0].inlines[0].inlines[1].inlines[0]");
+}
+
+BLITZ_MD_TEST(document_equivalence_merges_only_the_style_shared_at_a_boundary) {
+    const std::array<Inline, 1> first{Text{"a"}}, second{Text{"b"}};
+    const std::array<Inline, 1> first_emphasis{Emphasis{first}};
+    const std::array<Inline, 2> siblings{StrongEmphasis{first_emphasis}, Emphasis{second}};
+    const std::array<Inline, 2> strong_then_text{StrongEmphasis{first}, Text{"b"}};
+    const std::array<Inline, 1> shared_emphasis{Emphasis{strong_then_text}};
+    equal(Paragraph{siblings}, Paragraph{shared_emphasis});
+    equal(Paragraph{shared_emphasis}, Paragraph{siblings});
+
+    const std::array<Inline, 2> adjacent_emphasis{Emphasis{first}, Emphasis{second}};
+    const std::array<Inline, 1> strong_outside{StrongEmphasis{adjacent_emphasis}};
+    unequal(Paragraph{siblings}, Paragraph{strong_outside}, "document.blocks[0].inlines[0]");
 }
 
 BLITZ_MD_TEST(document_equivalence_normalizes_only_asterisk_escapes) {
