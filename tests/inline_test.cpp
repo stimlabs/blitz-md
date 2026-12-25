@@ -327,6 +327,12 @@ BLITZ_MD_TEST(inline_links_and_images_keep_targets_as_written) {
     check_links(example(491), example(491), "TVT");
     check_links(example(494), "[a](<b)c [a](<b)c> [a](<b>c)", "TsTsTVT");
     check_links(example(579), example(579), "TI");
+    for (std::string_view rest = example(501); !rest.empty();) {
+        const auto end = rest.find("\n\n");
+        const auto paragraph = rest.substr(0, end);
+        check_links(paragraph, paragraph, "L");
+        rest = end == std::string_view::npos ? std::string_view{} : rest.substr(end + 2);
+    }
     check_links(R"([a](*b*_c_ "**d**") *e*)", R"([a](*b*_c_ "**d**") *e*)", "LTE");
     check_links("_[a](<b c>)_ [d](e)", "*[a](<b c>)* [d](e)", "ETL");
     check_links("[a](b)  \nc", "[a](b)\\\nc", "LhT");
@@ -361,6 +367,7 @@ BLITZ_MD_TEST(inline_reference_links_resolve_against_passed_definitions) {
     check_reference(537, "TC", {"ref"});
     check_reference(538, "TV", {"ref"});
     check_reference(539, "L", {"bar"});
+    check_reference(540, "L", {"SS"});
     check_reference(541, "L", {"Foo\n  bar"});
     check_reference(542, "TL", {"bar"});
     check_reference(543, "TsL", {"bar"}, "[foo] [bar]");
@@ -427,6 +434,35 @@ BLITZ_MD_TEST(inline_reference_links_resolve_against_passed_definitions) {
             shortcut.reference_label.front() == "Foo", "unexpected shortcut reference");
 }
 
+BLITZ_MD_TEST(inline_links_respect_label_and_nesting_limits) {
+    const std::string longest(999, 'a');
+    check_links("[" + longest + "]", "[" + longest + "]", "L", {longest});
+    const std::string too_long(1000, 'a');
+    check_links("[" + too_long + "]", "[" + too_long + "]", "T", {too_long});
+    check_links("[a][" + longest + "]", "[a][" + longest + "]", "L", {longest});
+    check_links("[a][" + too_long + "]", "[a][" + too_long + "]", "T", {too_long});
+
+    const auto nested = [](std::size_t depth) {
+        return "[a](" + std::string(depth, '(') + "b" + std::string(depth, ')') + ")";
+    };
+    check_links(nested(32), nested(32), "L");
+    check_links(nested(33), nested(33), "T");
+}
+
+BLITZ_MD_TEST(inline_links_keep_later_openers_active_inside_open_brackets) {
+    check_links("[a [b](c) [d](e)](f)", "[a [b](c) [d](e)](f)", "TLTLT");
+    check_links("![a [b](c) [d](e)](f)", "![a [b](c) [d](e)](f)", "I");
+}
+
+BLITZ_MD_TEST(inline_links_handle_repeated_unmatched_brackets) {
+    std::string source;
+    for (int i = 0; i < 20000; ++i) {
+        source += "[a ![b ";
+    }
+    source += "] ] c";
+    check_links(source, source, "T");
+}
+
 BLITZ_MD_TEST(inline_link_labels_format_emphasis_with_link_precedence) {
     check_links(example(516), example(516), "L");
     check_links("[_a_ __b__ `_c_`](d) ![_e_](f)", "[*a* **b** `_c_`](d) ![*e*](f)", "LTI");
@@ -479,4 +515,21 @@ BLITZ_MD_TEST(inline_link_reference_labels_normalize_case_and_whitespace) {
     require(!references.contains("foobar"), "expected internal whitespace to be significant");
     require(!LinkReferenceLabels{}.contains("foo"), "expected no definitions");
     require(normalize_link_label(" A\t b\n") == "a b", "unexpected normalized label");
+}
+
+BLITZ_MD_TEST(inline_link_reference_labels_fold_unicode_case) {
+    require(normalize_link_label("\u1e9e") == "ss", "expected capital sharp s to fold to ss");
+    require(normalize_link_label("Stra\u00dfe") == "strasse", "expected sharp s to fold to ss");
+    require(normalize_link_label("\u00c4 \u0394 \u212a") == "\u00e4 \u03b4 k",
+            "expected non-ASCII letters to fold");
+    require(normalize_link_label("\U00010400") == "\U00010428", "expected supplementary letters to fold");
+    require(normalize_link_label("a\xc3\x28 \xff") == "a\xc3\x28 \xff",
+            "expected invalid UTF-8 bytes to be kept");
+
+    const LinkReferenceLabels references{"\u00c4rger", "SS"};
+    require(references.contains("\u00e4RGER"), "expected non-ASCII case to be ignored");
+    require(references.contains("\u00df"), "expected sharp s to match SS");
+    require(!references.contains("\u00e5rger"), "expected different letters to stay distinct");
+    check_links("[\u00e4RGER] [x][\u00c4RGER] [\u00df][]", "[\u00e4RGER] [x][\u00c4RGER] [\u00df][]",
+                "LTLTL", references);
 }
