@@ -1,4 +1,5 @@
 #include "matching/inline.hpp"
+#include "matching/unicode_case_folding.hpp"
 #include "matching/unicode_punctuation.hpp"
 
 #include <algorithm>
@@ -261,33 +262,41 @@ bool ends_with_unescaped_backslash(string_view source) {
     return count % 2 != 0;
 }
 
-// Invalid UTF-8 bytes have no special delimiter properties.
-char32_t code_point(string_view source) {
-    if (source.empty()) {
-        return U' ';
-    }
+struct DecodedCodePoint {
+    char32_t value;
+    // 0 for an invalid UTF-8 sequence, whose value is U+FFFD.
+    std::size_t size;
+};
+
+DecodedCodePoint decode_code_point(string_view source) {
     const auto first = static_cast<unsigned char>(source.front());
     if (first < 0x80) {
-        return first;
+        return {first, 1};
     }
     const std::size_t size = first < 0xc2 ? 0 : first < 0xe0 ? 2 :
                              first < 0xf0 ? 3 : first <= 0xf4 ? 4 : 0;
+    constexpr DecodedCodePoint invalid{0xfffd, 0};
     if (size == 0 || source.size() < size) {
-        return 0xfffd;
+        return invalid;
     }
     char32_t value = first & (0x7f >> size);
     for (std::size_t i = 1; i < size; ++i) {
         const auto byte = static_cast<unsigned char>(source[i]);
         if ((byte & 0xc0) != 0x80) {
-            return 0xfffd;
+            return invalid;
         }
         value = (value << 6) | (byte & 0x3f);
     }
     if ((size == 3 && value < 0x800) || (size == 4 && value < 0x10000) ||
         (value >= 0xd800 && value <= 0xdfff) || value > 0x10ffff) {
-        return 0xfffd;
+        return invalid;
     }
-    return value;
+    return {value, size};
+}
+
+// Invalid UTF-8 bytes have no special delimiter properties.
+char32_t code_point(string_view source) {
+    return source.empty() ? U' ' : decode_code_point(source).value;
 }
 
 char32_t preceding_code_point(string_view source) {
@@ -596,13 +605,35 @@ void close_link(InlineList& nodes, std::list<Delimiter>& delimiters, const Brack
     }
 }
 
+// Appends the case folding of one code point, given its value and its UTF-8 bytes.
+void append_case_folded(std::string& result, char32_t value, string_view encoded) {
+    if (value >= 'A' && value <= 'Z') {
+        result += static_cast<char>(value - 'A' + 'a');
+        return;
+    }
+    if (value >= 0x80) {
+        const auto folding = std::ranges::lower_bound(detail::unicode_case_folding, value, {},
+                                                      &detail::CaseFolding::code_point);
+        if (folding != std::end(detail::unicode_case_folding) && folding->code_point == value) {
+            result += folding->folded;
+            return;
+        }
+    }
+    result += encoded;
+}
+
 } // namespace
 
 std::string normalize_link_label(string_view label) {
     std::string result;
     bool pending_space = false;
-    for (const char byte : label) {
-        if (label_space(byte)) {
+    for (std::size_t i = 0; i < label.size();) {
+        const auto [value, decoded_size] = decode_code_point(label.substr(i));
+        // An invalid UTF-8 byte is kept unchanged.
+        const auto size = std::max<std::size_t>(decoded_size, 1);
+        const auto encoded = label.substr(i, size);
+        i += size;
+        if (label_space(encoded.front())) {
             pending_space = !result.empty();
             continue;
         }
@@ -610,7 +641,7 @@ std::string normalize_link_label(string_view label) {
             result += ' ';
             pending_space = false;
         }
-        result += byte >= 'A' && byte <= 'Z' ? static_cast<char>(byte - 'A' + 'a') : byte;
+        append_case_folded(result, value, encoded);
     }
     return result;
 }

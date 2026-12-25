@@ -9,6 +9,7 @@
 - `src/formatting/` contains the inline formatter and the byte output interface.
 - `src/document.hpp` defines the document model shared by the matcher and formatter.
 - `tests/` contains the test runner, the CommonMark corpus loader, and the tests.
+- `tools/generate_case_folding.py` generates the Unicode case folding table that link label matching uses.
 
 Each module except `main.cpp` declares its interface in a `.hpp` header next to its source file.
 

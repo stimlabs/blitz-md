@@ -8,7 +8,8 @@
 
 namespace blitz_md {
 
-// Matches labels as CommonMark does, except that only ASCII letters are case-folded.
+// Matches labels as CommonMark does: full Unicode case folding, with runs of spaces, tabs, and
+// line endings collapsed to one space and trimmed. Invalid UTF-8 bytes are kept unchanged.
 std::string normalize_link_label(std::string_view label);
 
 // Labels of the link reference definitions that reference links resolve against.
