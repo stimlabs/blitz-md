@@ -765,6 +765,7 @@ BLITZ_MD_TEST(blocks_table_cells_keep_the_source_around_their_content) {
     require(header.after == "  ", "expected the trailing whitespace after the last cell");
     require(std::get<Table>(document.blocks.front()).delimiter == "|-|-|",
             "expected the delimiter row as written");
+    check_document("|  a \\| b|c  \n|-|-|\n", "|  a \\| b|c\n|-|-|\n", "X");
 }
 
 BLITZ_MD_TEST(blocks_table_cells_with_escaped_pipes_keep_their_boundaries) {
