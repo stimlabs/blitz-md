@@ -889,21 +889,39 @@ BLITZ_MD_TEST(blocks_inline_html_spanning_lines_inside_containers) {
     check_document("> x <span\nclass=\"y\"> z\n", "> x <span\n> class=\"y\"> z\n", "Q");
 }
 
+// Returns the first paragraph, descending through the first child of each
+// blockquote and the first item of each list.
+const Paragraph& first_paragraph(const Block& block) {
+    if (const auto* quote = std::get_if<Blockquote>(&block)) {
+        return first_paragraph(quote->children.front());
+    }
+    if (const auto* list = std::get_if<List>(&block)) {
+        return first_paragraph(list->items.front().children.front());
+    }
+    return std::get<Paragraph>(block);
+}
+
+void require_hard_break_inside_emphasis(std::string_view source) {
+    Document document{std::string(source)};
+    match(document);
+    const auto& paragraph = first_paragraph(document.blocks.front());
+    const auto* emphasis =
+        paragraph.children.size() == 1 ? std::get_if<Emphasis>(&paragraph.children.front()) : nullptr;
+    require(emphasis && emphasis->children.size() == 3 &&
+            std::holds_alternative<HardBreak>(emphasis->children[1]),
+            "expected the hard break inside the emphasis for: " + std::string(source));
+}
+
 BLITZ_MD_TEST(blocks_hard_breaks_inside_emphasis_inside_containers) {
     check_document("> *foo  \n> bar*\n", "> *foo\\\n> bar*\n", "Q");
     check_document("> **foo\\\n> bar**\n", "> **foo\\\n> bar**\n", "Q");
     check_document("- *foo  \n  bar*\n", "- *foo\\\n  bar*\n", "L");
     check_document("1. _foo\\\n   bar_\n", "1. *foo\\\n   bar*\n", "L");
 
-    Document document{"> *foo  \n> bar*\n"};
-    match(document);
-    const auto& quote = std::get<Blockquote>(document.blocks.front());
-    const auto& paragraph = std::get<Paragraph>(quote.children.front());
-    const auto* emphasis =
-        paragraph.children.size() == 1 ? std::get_if<Emphasis>(&paragraph.children.front()) : nullptr;
-    require(emphasis && emphasis->children.size() == 3 &&
-            std::holds_alternative<HardBreak>(emphasis->children[1]),
-            "expected the hard break inside the emphasis");
+    for (const std::string_view source :
+         {"> *foo  \n> bar*\n", "- *foo  \n  bar*\n", "1. _foo\\\n   bar_\n"}) {
+        require_hard_break_inside_emphasis(source);
+    }
 }
 
 BLITZ_MD_TEST(blocks_hard_breaks_in_lists_and_blockquotes_nested_in_each_other) {
