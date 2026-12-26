@@ -182,10 +182,17 @@ TextRun read_text(const std::vector<InlinePart>& parts, std::size_t start, bool 
     return run;
 }
 
+// The characters the formatter escapes where Markdown would read them as
+// emphasis or block syntax.
+bool formatter_escape(std::string_view source) {
+    return source.size() >= 2 && source.front() == '\\' &&
+           std::string_view("*.)+-_=#").find(source[1]) != std::string_view::npos;
+}
+
 char next_text_byte(std::string_view& source) {
     // Consume other escapes as pairs in the caller, so an escaped backslash
-    // cannot be mistaken for the start of an asterisk escape.
-    if (source.starts_with("\\*")) {
+    // cannot be mistaken for the start of an added escape.
+    if (formatter_escape(source)) {
         source.remove_prefix(1);
     }
     return next_byte(source);

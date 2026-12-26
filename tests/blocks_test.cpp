@@ -354,6 +354,63 @@ BLITZ_MD_TEST(blocks_whitespace_after_hard_breaks) {
     check_example(636, "foo\\\n     bar\n", "P");
 }
 
+// Joined lines, added container prefixes, and added blank lines can move text
+// to where it would start a block, so the deciding character is escaped.
+BLITZ_MD_TEST(blocks_text_that_would_start_a_block_is_escaped) {
+    check_document("foo\\\n1.\na\n", "foo\\\n1\\. a\n", "P");
+    check_document("foo\\\n1)\na\n", "foo\\\n1\\) a\n", "P");
+    check_document("foo\\\n+\na\n", "foo\\\n\\+ a\n", "P");
+    check_document("foo\\\n*\na\n", "foo\\\n\\* a\n", "P");
+    check_document("foo  \n001.\na\n", "foo\\\n001\\. a\n", "P");
+    check_document("foo\\\n*\n*\n*\n", "foo\\\n\\* * *\n", "P");
+    check_document("_\n_\n_\n", "\\_ _ _\n", "P");
+    check_document("> a\nb\\\n=\n", "> a b\\\n> \\=\n", "Q");
+    check_document("> a\nb\\\n==  \n", "> a b\\\n> \\==\n", "Q");
+    check_document("[r]: /u\n2) x\n", "[r]: /u\n\n2\\) x\n", "RP");
+    check_document("[r]: /u\n-\n", "[r]: /u\n\n\\-\n", "RP");
+    check_document("[r]: /u\n*\n", "[r]: /u\n\n\\*\n", "RP");
+    check_document("[r]: /u\n1.\n", "[r]: /u\n\n1\\.\n", "RP");
+}
+
+BLITZ_MD_TEST(blocks_text_after_hard_breaks_in_containers_is_escaped) {
+    check_document("> foo\\\n> 1.\n> a\n", "> foo\\\n> 1\\. a\n", "Q");
+    check_document("> foo\\\n> +\n> a\n", "> foo\\\n> \\+ a\n", "Q");
+    check_document("- foo\\\n  1)\n  a\n", "- foo\\\n  1\\) a\n", "L");
+    check_document("- foo\\\n  *\n  a\n", "- foo\\\n  \\* a\n", "L");
+    check_document("- _\n  _\n  _\n", "- \\_ _ _\n", "L");
+}
+
+BLITZ_MD_TEST(blocks_text_that_would_not_start_a_block_is_not_escaped) {
+    check_document("foo\n1.\na\n", "foo 1. a\n", "P");
+    check_document("foo\\\n2. a\n", "foo\\\n2. a\n", "P");
+    check_document("foo\\\n1.a\n", "foo\\\n1.a\n", "P");
+    check_document("foo\\\n1234567890.\na\n", "foo\\\n1234567890. a\n", "P");
+    check_document("foo\\\n-a\n", "foo\\\n-a\n", "P");
+    check_document("foo\\\n_ _\n", "foo\\\n_ _\n", "P");
+    check_document("foo\\\n= a\n", "foo\\\n= a\n", "P");
+    check_document("a\n_\n_\n", "a _ _\n", "P");
+    check_document("[r]: /u\n= x\n", "[r]: /u\n\n= x\n", "RP");
+}
+
+BLITZ_MD_TEST(blocks_escapes_in_the_source_are_not_doubled) {
+    check_document("foo\\\n1\\.\na\n", "foo\\\n1\\. a\n", "P");
+    check_document("foo\\\n\\+\na\n", "foo\\\n\\+ a\n", "P");
+    check_document("\\_\n_\n_\n", "\\_ _ _\n", "P");
+    check_document("[r]: /u\n2\\) x\n", "[r]: /u\n\n2\\) x\n", "RP");
+    check_document("Learn C \\#\n===\n", "# Learn C \\#\n", "H");
+    check_document("# Learn C \\#\n", "# Learn C \\#\n", "H");
+}
+
+BLITZ_MD_TEST(blocks_heading_hashes_that_would_close_the_heading_are_escaped) {
+    check_document("Learn C #\n===\n", "# Learn C \\#\n", "H");
+    check_document("Title ##\n---\n", "## Title \\##\n", "H");
+    check_document("Title ##\n===\n", "# Title \\##\n", "H");
+    check_document("Title\\\n##x #\n===\n", "# Title ##x \\#\n", "H");
+    check_document("Learn C#\n===\n", "# Learn C#\n", "H");
+    check_document("# Learn C#\n", "# Learn C#\n", "H");
+    check_document("Title `#`\n===\n", "# Title `#`\n", "H");
+}
+
 BLITZ_MD_TEST(blocks_line_endings_are_written_as_lf) {
     check_document("# a\r\n\r\nb  \r\nc `d\r\ne`\r\n\r\n```\r\nx\r\n```\r\n",
                    "# a\n\nb\\\nc `d\ne`\n\n```\nx\n```\n", "HPC");

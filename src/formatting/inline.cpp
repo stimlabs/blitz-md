@@ -35,6 +35,8 @@ struct InlineOutput {
     bool has_literal_star = false;
     bool after_soft_break = false;
     bool after_hard_break = false;
+    // Where each line after a hard break starts in bytes.
+    std::vector<std::size_t> hard_break_line_starts;
     // Headings end at their line ending, so they write each line break as a space.
     bool single_line = false;
 
@@ -51,6 +53,13 @@ struct InlineOutput {
         if (content.size() < line.size()) {
             write(single_line ? " " : "\n");
         }
+    }
+
+    // Inserts a backslash before the byte at offset, which is literal text.
+    void escape(std::size_t offset) {
+        bytes.insert(offset, 1, '\\');
+        stars.insert(stars.begin() + static_cast<std::ptrdiff_t>(offset), Star::ordinary);
+        stars[offset + 1] = Star::ordinary;
     }
 
     void write_text(std::string_view source) {
@@ -93,6 +102,8 @@ void write_link(std::string_view opening, std::span<const Inline> label,
         if (normalize_link_label(formatted) != normalize_link_label(source)) {
             output.bytes.resize(label_start);
             output.stars.resize(label_start);
+            std::erase_if(output.hard_break_line_starts,
+                          [&](const std::size_t start) { return start > label_start; });
             for (const auto line : reference_label) {
                 output.write_line(line);
             }
@@ -157,6 +168,7 @@ void write_inlines(const std::vector<detail::InlinePart>& children, InlineOutput
                     output.write("\\");
                 }
                 output.write("\\\n");
+                output.hard_break_line_starts.push_back(output.bytes.size());
             } else if constexpr (std::is_same_v<T, CodeSpan>) {
                 constexpr std::string_view backticks = "````````````````";
                 const auto write_fence = [&] {
@@ -250,11 +262,117 @@ void escape_literal_stars(InlineOutput& output, const LinkReferenceLabels& refer
     }
 }
 
+bool blank(std::string_view line) {
+    return line.find_first_not_of(" \t") == std::string_view::npos;
+}
+
+bool thematic_break(std::string_view line) {
+    const char marker = line.front();
+    if (marker != '*' && marker != '-' && marker != '_') {
+        return false;
+    }
+    std::size_t count = 0;
+    for (const char byte : line) {
+        if (byte == marker) {
+            ++count;
+        } else if (byte != ' ' && byte != '\t') {
+            return false;
+        }
+    }
+    return count >= 3;
+}
+
+bool setext_underline(std::string_view line) {
+    const char marker = line.front();
+    if (marker != '=' && marker != '-') {
+        return false;
+    }
+    return blank(line.substr(std::min(line.find_first_not_of(marker), line.size())));
+}
+
+// Whether a list marker of the given length starts the line. A list item that
+// interrupts a paragraph can't be empty.
+bool list_item(std::string_view line, std::size_t marker_size, bool interrupts_paragraph) {
+    const auto rest = line.substr(marker_size);
+    if (!rest.empty() && rest.front() != ' ' && rest.front() != '\t') {
+        return false;
+    }
+    return !interrupts_paragraph || !blank(rest);
+}
+
+// Returns the offset of the byte to escape so that the line, written at the
+// start of a paragraph or after a hard break, can't start a block, or npos.
+// Only blocks that joining lines or adding container prefixes and blank
+// lines can create are considered.
+std::size_t block_syntax_offset(std::string_view line, bool interrupts_paragraph) {
+    constexpr auto none = std::string_view::npos;
+    if (indent_columns(line) >= code_indent) {
+        return none;
+    }
+    const auto indent = line.find_first_not_of(" \t");
+    if (indent == none) {
+        return none;
+    }
+    line.remove_prefix(indent);
+    if (thematic_break(line) || (interrupts_paragraph && setext_underline(line))) {
+        return indent;
+    }
+    if ((line.front() == '-' || line.front() == '+' || line.front() == '*') &&
+        list_item(line, 1, interrupts_paragraph)) {
+        return indent;
+    }
+    // CommonMark accepts at most nine digits, and only 1 can interrupt a paragraph.
+    const auto digits = std::min(line.find_first_not_of("0123456789"), line.size());
+    if (digits == 0 || digits > 9 || digits == line.size() ||
+        (line[digits] != '.' && line[digits] != ')')) {
+        return none;
+    }
+    const auto number = line.substr(0, digits);
+    const bool starts_at_one = number.find_first_not_of('0') + 1 == digits && number.back() == '1';
+    if ((interrupts_paragraph && !starts_at_one) ||
+        !list_item(line, digits + 1, interrupts_paragraph)) {
+        return none;
+    }
+    return indent + digits;
+}
+
+void escape_line_start(InlineOutput& output, std::size_t start, bool interrupts_paragraph) {
+    const auto line = std::string_view(output.bytes).substr(start);
+    const auto offset = block_syntax_offset(line.substr(0, line.find('\n')), interrupts_paragraph);
+    if (offset != std::string_view::npos) {
+        output.escape(start + offset);
+    }
+}
+
+// Joined lines can start a block at the start of a paragraph or after a hard
+// break, where a paragraph would otherwise continue.
+void escape_block_syntax(InlineOutput& output) {
+    const auto& starts = output.hard_break_line_starts;
+    for (auto start = starts.rbegin(); start != starts.rend(); ++start) {
+        escape_line_start(output, *start, true);
+    }
+    escape_line_start(output, 0, false);
+}
+
+// A run of hashes after a space at the end of a heading would close it.
+void escape_closing_hashes(InlineOutput& output) {
+    const auto run = output.bytes.find_last_not_of('#') + 1;
+    if (run < output.bytes.size() &&
+        (run == 0 || output.bytes[run - 1] == ' ' || output.bytes[run - 1] == '\t')) {
+        output.escape(run);
+    }
+}
+
 void write_formatted(std::span<const Inline> children, ByteOutput& output,
                      const LinkReferenceLabels& references, bool single_line) {
     InlineOutput candidate;
     candidate.single_line = single_line;
     write_inlines(detail::collect_inlines(children), candidate);
+    if (single_line) {
+        escape_closing_hashes(candidate);
+    } else {
+        escape_block_syntax(candidate);
+    }
     escape_literal_stars(candidate, references);
     if (!candidate.bytes.empty()) {
         output.write(candidate.bytes);
