@@ -2,6 +2,7 @@
 #include "formatting/inline.hpp"
 #include "matching/blocks.hpp"
 
+#include <algorithm>
 #include <cstddef>
 #include <stdexcept>
 #include <string>
@@ -13,6 +14,12 @@ namespace {
 // Separates a list from a following block that would otherwise continue it,
 // because the formatter writes one marker per kind and its own indentation.
 constexpr std::string_view list_separator = "<!-- -->\n";
+
+// CommonMark accepts at most nine digits in an ordered list marker.
+constexpr std::size_t max_list_number = 999999999;
+
+// Three markers on one line, as in "- - -", could read as a thematic break.
+constexpr std::size_t max_markers_per_line = 2;
 
 void write_lines(std::span<const std::string_view> lines, std::string_view indent,
                  ByteOutput& output) {
@@ -51,7 +58,10 @@ void format_code(const CodeBlock& code, ByteOutput& output) {
 }
 
 std::string list_marker(const List& list, std::size_t index) {
-    return list.start ? std::to_string(*list.start + index) + "." : "-";
+    if (!list.start) {
+        return "-";
+    }
+    return std::to_string(std::min(*list.start + index, max_list_number)) + ".";
 }
 
 // The column where the text of a list's last item starts, after numbering.
@@ -109,8 +119,10 @@ public:
     BlockFormatter(ByteOutput& output, const LinkReferenceLabels& references)
         : output_(output), references_(references) {}
 
-    // A tight list item has no blank lines between its blocks.
-    void format_blocks(std::span<const Block> blocks, bool tight) {
+    // A tight list item has no blank lines between its blocks. The first block
+    // shares its line with markers_on_line list markers of its containers.
+    void format_blocks(std::span<const Block> blocks, bool tight,
+                       std::size_t markers_on_line = 0) {
         for (std::size_t index = 0; index < blocks.size(); ++index) {
             if (index > 0) {
                 if (needs_list_separator(blocks[index - 1], blocks[index])) {
@@ -123,27 +135,34 @@ public:
                     output_.write("\n");
                 }
             }
-            format_block(blocks[index]);
+            format_block(blocks[index], index == 0 ? markers_on_line : 0);
         }
     }
 
 private:
     void format_container(std::string first, std::string rest, std::span<const Block> children,
-                          bool tight) {
+                          bool tight, std::size_t markers_on_line = 0) {
         output_.push_prefix(std::move(first), std::move(rest));
         if (children.empty()) {
             output_.write("\n");
         } else {
-            format_blocks(children, tight);
+            format_blocks(children, tight, markers_on_line);
         }
         output_.pop_prefix();
     }
 
     // Each item's continuation lines align with the text after its own marker.
-    void format_list(const List& list) {
+    void format_list(const List& list, std::size_t markers_on_line) {
         for (std::size_t index = 0; index < list.items.size(); ++index) {
-            if (index > 0 && !list.tight) {
+            if (index > 0) {
+                if (!list.tight) {
+                    output_.write("\n");
+                }
+                markers_on_line = 0;
+            } else if (markers_on_line == max_markers_per_line) {
+                // Ends the line of the containers' markers before this marker.
                 output_.write("\n");
+                markers_on_line = 0;
             }
             const auto marker = list_marker(list, index);
             const auto& children = list.items[index].children;
@@ -154,12 +173,12 @@ private:
                 output_.write(marker + "\n");
                 format_container(indent, indent, children, list.tight);
             } else {
-                format_container(marker + " ", indent, children, list.tight);
+                format_container(marker + " ", indent, children, list.tight, markers_on_line + 1);
             }
         }
     }
 
-    void format_block(const Block& block) {
+    void format_block(const Block& block, std::size_t markers_on_line) {
         std::visit([&](const auto& node) {
             using T = std::decay_t<decltype(node)>;
             if constexpr (std::is_same_v<T, Paragraph>) {
@@ -174,7 +193,7 @@ private:
             } else if constexpr (std::is_same_v<T, Blockquote>) {
                 format_container("> ", "> ", node.children, false);
             } else if constexpr (std::is_same_v<T, List>) {
-                format_list(node);
+                format_list(node, markers_on_line);
             } else if constexpr (std::is_same_v<T, HtmlBlock> ||
                                  std::is_same_v<T, LinkReferenceDefinition> ||
                                  std::is_same_v<T, FrontMatter>) {
