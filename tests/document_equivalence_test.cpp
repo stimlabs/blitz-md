@@ -139,7 +139,7 @@ BLITZ_MD_TEST(document_equivalence_merges_only_the_style_shared_at_a_boundary) {
     unequal(Paragraph{siblings}, Paragraph{strong_outside}, "document.blocks[0].inlines[0]");
 }
 
-BLITZ_MD_TEST(document_equivalence_normalizes_only_asterisk_escapes) {
+BLITZ_MD_TEST(document_equivalence_normalizes_only_formatter_escapes) {
     const std::array<Inline, 1> star{Text{"a*b"}};
     const std::array<Inline, 1> escaped_star{Text{"a\\*b"}};
     equal(Paragraph{star}, Paragraph{escaped_star});
@@ -149,9 +149,22 @@ BLITZ_MD_TEST(document_equivalence_normalizes_only_asterisk_escapes) {
     unequal(Paragraph{escaped_backslash}, Paragraph{escaped_star}, "document.blocks[0].inlines[0]");
     equal(Paragraph{escaped_backslash}, Paragraph{escaped_backslash_and_star});
 
-    const std::array<Inline, 1> underscore{Text{"_"}};
-    const std::array<Inline, 1> escaped_underscore{Text{"\\_"}};
-    unequal(Paragraph{escaped_underscore}, Paragraph{underscore}, "document.blocks[0].inlines[0]");
+    for (const std::string_view escaped : {"1\\.", "1\\)", "\\+", "\\-", "\\_", "\\=", "\\#"}) {
+        std::string plain(escaped);
+        plain.erase(plain.find('\\'), 1);
+        const std::array<Inline, 1> original{Text{plain}};
+        const std::array<Inline, 1> added{Text{escaped}};
+        equal(Paragraph{original}, Paragraph{added});
+    }
+
+    const std::array<Inline, 1> less_than{Text{"a < b"}};
+    const std::array<Inline, 1> escaped_less_than{Text{"a \\< b"}};
+    unequal(Paragraph{less_than}, Paragraph{escaped_less_than}, "document.blocks[0].inlines[0]");
+
+    const std::array<std::string_view, 1> tag{"<span>"};
+    const std::array<Inline, 1> html{VerbatimInline{tag}};
+    const std::array<Inline, 1> escaped_html{Text{"\\<span>"}};
+    unequal(Paragraph{html}, Paragraph{escaped_html}, "document.blocks[0].inlines[0]");
 }
 
 BLITZ_MD_TEST(document_equivalence_normalizes_line_endings_and_preserves_code_span_indent) {
