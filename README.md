@@ -32,6 +32,36 @@ Pass exactly one of `--check` and `--write`. Pass files or directories as litera
 | `1`  | An error occurred. This takes precedence over any other exit code.    |
 | `2`  | `--check` found at least one file that needs formatting.              |
 
+## Installation
+
+Prebuilt, statically linked binaries for Linux are available on the [releases page](https://github.com/stimlabs/blitz-md/releases). Run all steps in the same shell, because they share the variables from step 1.
+
+1. Choose the version, the platform (`linux-x86_64` or `linux-aarch64`), and the directory to install to:
+
+   ```sh
+   VERSION=0.1
+   PLATFORM=linux-x86_64
+   DESTINATION=$HOME/.local/bin
+   ```
+
+2. Download the binary:
+
+   ```sh
+   curl -fLo blitz-md "https://github.com/stimlabs/blitz-md/releases/download/release-v${VERSION}/blitz-md-${PLATFORM}"
+   ```
+
+3. Install it. Omit `sudo` if you can write to the destination without it, such as `$HOME/.local/bin`:
+
+   ```sh
+   install -D -m 755 blitz-md "${DESTINATION}/blitz-md"
+   ```
+
+4. If the destination isn't in your `PATH`, add it, then log in again:
+
+   ```sh
+   echo "export PATH=\"${DESTINATION}:\$PATH\"" >> ~/.profile
+   ```
+
 ## Formatting Rules
 
 - Use LF (`\n`) line endings and remove a leading UTF-8 byte order mark.
