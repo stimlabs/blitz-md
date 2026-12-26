@@ -367,9 +367,219 @@ BLITZ_MD_TEST(blocks_last_line_without_line_ending) {
     check_document("***", "***\n", "T");
 }
 
-// Example 42 is the only example of the Precedence section, and it is a list.
-// Until lists are matched (#13), this pins its current paragraph form;
-// #13 replaces the expectation.
-BLITZ_MD_TEST(blocks_precedence_example_without_lists) {
-    check_unchanged_examples({42}, "P");
+BLITZ_MD_TEST(blocks_precedence_of_list_items_over_code_spans) {
+    check_unchanged_examples({42}, "L");
+}
+
+BLITZ_MD_TEST(blocks_byte_output_writes_container_prefixes) {
+    BufferOutput output;
+    output.push_prefix("> ", "> ");
+    output.write("a\\\n");
+    output.push_prefix("10. ", "    ");
+    output.write("b\n\n");
+    output.write("c `d\ne`\n");
+    output.pop_prefix();
+    output.push_prefix("- ", "  ");
+    output.write("\n");
+    output.pop_prefix();
+    output.pop_prefix();
+    output.write("f\n");
+    require(output.bytes() == "> a\\\n> 10. b\n>\n>     c `d\n>     e`\n> -\nf\n",
+            "unexpected prefixed bytes: " + escaped(output.bytes()));
+}
+
+BLITZ_MD_TEST(blocks_tabs_inside_containers) {
+    check_example(4, "- foo\n\n  bar\n", "L");
+    check_example(5, "- foo\n\n        bar\n", "L");
+    check_example(6, ">       foo\n", "Q");
+    check_example(7, "-       foo\n", "L");
+    check_example(9, "- foo\n  - bar\n    - baz\n", "L");
+}
+
+BLITZ_MD_TEST(blocks_blockquotes_start_each_line_with_a_marker) {
+    for (const int number : {228, 229, 230, 232}) {
+        check_example(number, "> # Foo\n>\n> bar baz\n", "Q");
+    }
+    check_unchanged_examples({231}, "C");
+    check_example(233, "> bar baz foo\n", "Q");
+    check_example(234, "> foo\n\n***\n", "QT");
+    check_example(235, "> - foo\n\n- bar\n", "QL");
+    check_example(236, ">     foo\n\n    bar\n", "QC");
+    check_example(238, "> foo - bar\n", "Q");
+    check_unchanged_examples({239}, "Q");
+    check_example(240, ">\n", "Q");
+    check_example(241, "> foo\n", "Q");
+    check_unchanged_examples({242}, "QQ");
+    check_example(243, "> foo bar\n", "Q");
+    check_unchanged_examples({244}, "Q");
+    check_example(245, "foo\n\n> bar\n", "PQ");
+    check_example(246, "> aaa\n\n***\n\n> bbb\n", "QTQ");
+    check_example(247, "> bar baz\n", "Q");
+    check_unchanged_examples({248}, "QP");
+    check_example(249, "> bar\n\nbaz\n", "QP");
+    check_example(250, "> > > foo bar\n", "Q");
+    check_example(251, "> > > foo bar baz\n", "Q");
+    check_example(252, ">     code\n\n> not code\n", "QQ");
+    check_example(259, "> > 1. one\n> >\n> >    two\n", "Q");
+    check_example(260, "> > - one\n> >\n> > two\n", "Q");
+}
+
+BLITZ_MD_TEST(blocks_nested_blockquotes_and_lists) {
+    check_document("> > a\n>\n> - b\n>\n>   > c\n>   d\n", "> > a\n>\n> - b\n>\n>   > c d\n", "Q");
+    check_example(254,
+        "1. A paragraph with two lines.\n\n       indented code\n\n   > A block quote.\n", "L");
+    check_example(292, "> 1. > Blockquote continued here.\n", "Q");
+    check_example(293, "> 1. > Blockquote continued here.\n", "Q");
+    check_unchanged_examples({294, 298, 299}, "L");
+    check_example(320, "- a\n  > b\n- c\n", "L");
+    check_unchanged_examples({321}, "L");
+    check_unchanged_examples({256}, "L");
+    check_example(263, "1. foo\n\n   ```\n   bar\n   ```\n\n   baz\n\n   > bam\n", "L");
+    check_document("- a\n\n  b\n- c\n", "- a\n\n  b\n\n- c\n", "L");
+    check_document("> - a\n>\n> - b\n", "> - a\n>\n> - b\n", "Q");
+}
+
+BLITZ_MD_TEST(blocks_list_items_align_content_with_the_marker) {
+    check_example(253, "A paragraph with two lines.\n\n    indented code\n\n> A block quote.\n",
+                  "PCQ");
+    check_unchanged_examples({272}, "CPC");
+    check_example(275, "foo\n\nbar\n", "PP");
+    check_example(255, "- one\n\ntwo\n", "LP");
+    check_example(258, "- one\n\n  two\n", "L");
+    check_unchanged_examples({261}, "PP");
+    check_example(262, "- foo\n\n  bar\n", "L");
+    check_unchanged_examples({264, 270}, "L");
+    check_unchanged_examples({265, 267}, "L");
+    check_unchanged_examples({266, 269}, "P");
+    check_example(268, "3. ok\n", "L");
+    check_example(271, "10. foo\n\n        bar\n", "L");
+    check_unchanged_examples({273, 274}, "L");
+    check_example(276, "- foo\n\nbar\n", "LP");
+    check_example(277, "- foo\n\n  bar\n", "L");
+    check_example(278, "- foo\n- ```\n  bar\n  ```\n-     baz\n", "L");
+    check_example(279, "- foo\n", "L");
+    check_example(280, "-\n\nfoo\n", "LP");
+    check_unchanged_examples({281, 283}, "L");
+    check_example(282, "- foo\n-\n- bar\n", "L");
+    check_example(284, "-\n", "L");
+    check_example(285, "foo *\n\nfoo 1.\n", "PP");
+    for (const int number : {286, 287, 288, 290}) {
+        check_example(number,
+            "1. A paragraph with two lines.\n\n       indented code\n\n   > A block quote.\n", "L");
+    }
+    check_unchanged_examples({289}, "C");
+    check_example(291, "1. A paragraph with two lines.\n", "L");
+    check_example(295, "- foo\n- bar\n- baz\n- boo\n", "L");
+    check_example(296, "10. foo\n    - bar\n", "L");
+    check_example(297, "10. foo\n\n- bar\n", "LL");
+    check_example(300, "- # Foo\n- ## Bar\n  baz\n", "L");
+    check_document("-\t\n\t </div>\n", "-\n     </div>\n", "L");
+    check_document("-\n   [a]: /u\n", "-\n   [a]: /u\n", "L");
+    check_document("1. a\n2.\n    <div>\n", "1. a\n2.\n    <div>\n", "L");
+}
+
+BLITZ_MD_TEST(blocks_lists_stay_tight_or_loose) {
+    check_example(325, "- foo\n\n  - bar\n\n  baz\n", "L");
+    check_example(326, "- a\n\n  - b\n  - c\n\n- d\n\n  - e\n  - f\n", "L");
+    check_example(306, "- foo\n\n- bar\n\n- baz\n", "L");
+    check_example(307, "- foo\n  - bar\n    - baz\n\n      bim\n", "L");
+    check_example(314, "- a\n\n- b\n\n- c\n", "L");
+    check_example(315, "- a\n\n-\n\n- c\n", "L");
+    check_example(316, "- a\n\n- b\n\n  c\n\n- d\n", "L");
+    check_example(317, "- a\n\n- b\n\n  [ref]: /url\n\n- d\n", "L");
+    check_unchanged_examples({318, 319, 322, 323, 324}, "L");
+    check_example(310, "- a\n- b\n- c\n- d\n- e\n- f\n- g\n", "L");
+    check_example(311, "1. a\n\n2. b\n\n3. c\n", "L");
+    check_example(312, "- a\n- b\n- c\n- d - e\n", "L");
+
+    Document document{"- a\n- b\n\n- c\n"};
+    match(document);
+    const auto& list = std::get<List>(document.blocks.front());
+    require(!list.tight && list.items.size() == 3, "expected one loose list with three items");
+}
+
+BLITZ_MD_TEST(blocks_tight_items_stay_tight_around_headings_breaks_and_separators) {
+    check_document("- a\n  # b\n- c\n", "- a\n  # b\n- c\n", "L");
+    check_document("- a\n  ___\n- b\n", "- a\n  ***\n- b\n", "L");
+    check_document("- a\n  - b\n  + c\n- d\n", "- a\n  - b\n  <!-- -->\n  - c\n- d\n", "L");
+    check_document("1. a\n   1) b\n   1. c\n", "1. a\n   1. b\n   <!-- -->\n   1. c\n", "L");
+    check_document("* a\n\n  ***\n* b\n", "- a\n\n  ***\n\n- b\n", "L");
+}
+
+BLITZ_MD_TEST(blocks_lists_split_by_a_marker_change_stay_separate) {
+    check_example(301, "- foo\n- bar\n\n<!-- -->\n\n- baz\n", "LL");
+    check_example(302, "1. foo\n2. bar\n\n<!-- -->\n\n3. baz\n", "LL");
+    check_unchanged_examples({308}, "LML");
+    check_document("1) a\n2. b\n", "1. a\n\n<!-- -->\n\n2. b\n", "LL");
+    check_document("- a\n1. b\n", "- a\n\n1. b\n", "LL");
+    check_document("- a\n  - b\n\n<!-- -->\n\n- c\n", "- a\n  - b\n\n<!-- -->\n\n- c\n", "LML");
+    check_example(303, "Foo\n\n- bar\n- baz\n", "PL");
+    check_example(304,
+        "The number of windows in my house is 14.  The number of doors is 6.\n", "P");
+    check_example(305, "The number of windows in my house is\n\n1. The number of doors is 6.\n", "PL");
+}
+
+BLITZ_MD_TEST(blocks_blocks_indented_after_a_list_stay_outside_it) {
+    check_example(257, "- one\n\n<!-- -->\n\n     two\n", "LC");
+    check_example(309, "- foo\n\n  notcode\n\n- foo\n\n<!-- -->\n\n    code\n", "LMC");
+    check_example(313, "1. a\n\n2. b\n\n<!-- -->\n\n    3. c\n", "LC");
+    check_document("-   a\n\n  <div>\n", "- a\n\n<!-- -->\n\n  <div>\n", "LM");
+    check_document("-   a\n\n  [b]: /u\n", "- a\n\n<!-- -->\n\n  [b]: /u\n", "LR");
+}
+
+BLITZ_MD_TEST(blocks_ordered_markers_count_up_from_the_start) {
+    check_document("9. a\n9. b\n9. c\n", "9. a\n10. b\n11. c\n", "L");
+    check_document("9. a\n9. b\n\n       code\n", "9. a\n\n10. b\n\n        code\n", "L");
+    check_document("9. a\n9.     code\n", "9. a\n10.     code\n", "L");
+    check_document("9. a\n9. b\n\n   c\n", "9. a\n\n10. b\n\n    c\n", "L");
+}
+
+BLITZ_MD_TEST(blocks_fences_closed_by_their_container) {
+    check_example(128, "> ```\n> aaa\n> ```\n\nbbb\n", "QP");
+    check_example(237, "> ```\n> ```\n\nfoo\n\n```\n```\n", "QPC");
+    check_document("- a\n- ```\n  b\n- c\n", "- a\n- ```\n  b\n  ```\n- c\n", "L");
+}
+
+BLITZ_MD_TEST(blocks_reference_links_resolve_definitions_in_containers) {
+    const auto first_inline = [](const Block& block) -> const Inline& {
+        if (const auto* list = std::get_if<List>(&block)) {
+            return std::get<Paragraph>(list->items.front().children.front()).children.front();
+        }
+        return std::get<Paragraph>(block).children.front();
+    };
+
+    Document quoted{"> [foo]: /url\n\n- [foo]\n"};
+    match(quoted);
+    require(std::holds_alternative<Link>(first_inline(quoted.blocks[1])),
+            "expected the list item to link to the definition in the blockquote");
+
+    Document listed{"[bar]\n\n- [bar]: /u\n"};
+    match(listed);
+    require(std::holds_alternative<Link>(first_inline(listed.blocks[0])),
+            "expected the paragraph to link to the later definition in the list item");
+
+    check_example(218, "[foo]\n\n> [foo]: /url\n", "PQ");
+    check_document("> [foo]: /url\n\n- [foo]\n", "> [foo]: /url\n\n- [foo]\n", "QL");
+    check_document("- [*a*]: /u\n\n[*a*]\n", "- [*a*]: /u\n\n[*a*]\n", "LP");
+}
+
+BLITZ_MD_TEST(blocks_indented_lines_after_breaks_inside_containers) {
+    check_document("> foo\\\n>     # bar\n", "> foo\\\n>     # bar\n", "Q");
+    check_document("> foo  \n>     # bar\n", "> foo\\\n>     # bar\n", "Q");
+    check_document("> foo\\\n>   bar\n", "> foo\\\n> bar\n", "Q");
+    check_document("- foo\\\n      # bar\n", "- foo\\\n      # bar\n", "L");
+    check_document("- foo  \n        bar\n", "- foo\\\n        bar\n", "L");
+    check_document("> `a\n>     # b`\n", "> `a\n>     # b`\n", "Q");
+    check_document("> `a\n    # b`\n", "> `a\n>     # b`\n", "Q");
+    check_document("- `a\n      # b`\n", "- `a\n      # b`\n", "L");
+    check_document("10. `a\n         # b`\n", "10. `a\n         # b`\n", "L");
+}
+
+// Container prefixes can end at other columns than in the source, which would
+// change the width of tabs, so indentation inside containers is written as spaces.
+BLITZ_MD_TEST(blocks_indentation_tabs_inside_containers_become_spaces) {
+    check_document("> a\\\n\t# b\n", "> a\\\n>     # b\n", "Q");
+    check_document("-   foo\\\n    \t# bar\n", "- foo\\\n      # bar\n", "L");
+    check_document(" - > \t</div>\n", "- >    </div>\n", "L");
+    check_document("- a\n\n  b\tc\n", "- a\n\n  b\tc\n", "L");
 }

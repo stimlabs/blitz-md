@@ -4,6 +4,8 @@
 
 #include <algorithm>
 #include <array>
+#include <memory>
+#include <stdexcept>
 #include <vector>
 
 namespace blitz_md {
@@ -72,45 +74,63 @@ struct Indent {
     std::size_t bytes = 0;
 };
 
-Indent measure_indent(string_view text) {
+// Measures leading whitespace of text that starts at column start, with tab
+// stops every four columns counted from the start of the source line.
+Indent measure_indent(string_view text, std::size_t start = 0) {
     Indent indent;
+    std::size_t column = start;
     for (; indent.bytes < text.size(); ++indent.bytes) {
         if (text[indent.bytes] == ' ') {
-            ++indent.columns;
+            ++column;
         } else if (text[indent.bytes] == '\t') {
-            indent.columns += tab_stop - indent.columns % tab_stop;
+            column += tab_stop - column % tab_stop;
         } else {
             break;
         }
     }
+    indent.columns = column - start;
     return indent;
 }
 
-// Removes up to columns of indentation. When the last removed tab is only
-// partly used, its remaining columns are written as spaces in the arena.
-string_view strip_indent(string_view line, std::size_t columns,
-                         std::pmr::monotonic_buffer_resource& arena) {
-    std::size_t column = 0;
+// The unconsumed part of a source line, including its line ending.
+struct Cursor {
+    string_view full;
+    std::size_t column = 0; // Source column of the first byte.
+
+    string_view text() const { return full.substr(0, full.find_first_of("\r\n")); }
+};
+
+// Consumes bytes that span columns, such as indentation and a marker.
+Cursor advance(Cursor cursor, std::size_t bytes, std::size_t columns) {
+    return {cursor.full.substr(bytes), cursor.column + columns};
+}
+
+// Consumes up to columns of leading whitespace. When a tab is only partly
+// consumed, its remaining columns are written as spaces in the arena.
+Cursor strip_columns(Cursor cursor, std::size_t columns,
+                     std::pmr::monotonic_buffer_resource& arena) {
+    const auto line = cursor.full;
+    std::size_t used = 0;
     std::size_t bytes = 0;
-    while (bytes < line.size() && column < columns && space_or_tab(line[bytes])) {
+    while (bytes < line.size() && used < columns && space_or_tab(line[bytes])) {
         if (line[bytes] == ' ') {
-            ++column;
+            ++used;
         } else {
-            const auto next = column + tab_stop - column % tab_stop;
-            if (next > columns) {
-                const auto spaces = next - columns;
+            const auto width = tab_stop - (cursor.column + used) % tab_stop;
+            if (used + width > columns) {
+                const auto spaces = used + width - columns;
                 const auto rest = line.substr(bytes + 1);
                 auto* data = std::pmr::polymorphic_allocator<char>(&arena)
                                  .allocate(spaces + rest.size());
                 std::fill_n(data, spaces, ' ');
                 std::ranges::copy(rest, data + spaces);
-                return {data, spaces + rest.size()};
+                return {{data, spaces + rest.size()}, cursor.column + columns};
             }
-            column = next;
+            used += width;
         }
         ++bytes;
     }
-    return line.substr(bytes);
+    return {line.substr(bytes), cursor.column + used};
 }
 
 bool thematic_break(string_view rest) {
@@ -404,197 +424,604 @@ std::optional<std::size_t> definition_end(string_view source) {
     return at_line_end(source, end) ? std::optional(end) : std::nullopt;
 }
 
+struct ListMarker {
+    bool ordered = false;
+    char symbol = 0; // The bullet character or the ordered delimiter.
+    unsigned start = 0;
+    std::size_t size = 0; // Bytes of the marker.
+};
+
+bool same_list(const ListMarker& a, const ListMarker& b) {
+    return a.ordered == b.ordered && a.symbol == b.symbol;
+}
+
+// Matches the list marker at the start of rest. Only a nonempty bullet item or
+// an ordered item starting at 1 can interrupt a paragraph.
+std::optional<ListMarker> list_marker(string_view rest, bool interrupts_paragraph) {
+    constexpr std::size_t max_digits = 9;
+    ListMarker marker;
+    if (rest.starts_with('-') || rest.starts_with('+') || rest.starts_with('*')) {
+        marker.symbol = rest.front();
+        marker.size = 1;
+    } else {
+        const auto digits = std::min(rest.size(), rest.find_first_not_of("0123456789"));
+        if (digits == 0 || digits > max_digits || digits == rest.size() ||
+            (rest[digits] != '.' && rest[digits] != ')')) {
+            return std::nullopt;
+        }
+        marker.ordered = true;
+        marker.symbol = rest[digits];
+        marker.size = digits + 1;
+        for (const char digit : rest.substr(0, digits)) {
+            marker.start = marker.start * 10 + static_cast<unsigned>(digit - '0');
+        }
+        if (interrupts_paragraph && marker.start != 1) {
+            return std::nullopt;
+        }
+    }
+    const auto after = rest.substr(marker.size);
+    if (!after.empty() && !space_or_tab(after.front())) {
+        return std::nullopt;
+    }
+    if (interrupts_paragraph && blank(after)) {
+        return std::nullopt;
+    }
+    return marker;
+}
+
+// Returns the label as written between the brackets of the link reference
+// definition at the start of source.
+string_view definition_label(string_view source) {
+    const auto end = label_end(source);
+    return end ? source.substr(1, *end - 2) : string_view{};
+}
+
+enum class Kind {
+    document, blockquote, list, item, paragraph, heading, thematic_break,
+    fenced_code, indented_code, html, definition
+};
+
+// An open or closed block while lines are matched. Lines exclude container prefixes.
+struct Node {
+    Kind kind = Kind::document;
+    Node* parent = nullptr;
+    std::vector<std::unique_ptr<Node>> children;
+    std::vector<string_view> lines; // Each includes its line ending.
+    std::size_t first_line = 0;     // Index of the first source line.
+    std::size_t last_line = 0;      // Index of the last nonblank source line.
+    bool open = true;
+    ListMarker marker;              // Lists and items.
+    std::size_t content_indent = 0; // Items: columns before the content.
+    Fence fence;                    // Fenced code.
+    string_view closing;            // Fenced code.
+    HtmlKind html = 0;
+    unsigned level = 0;             // Headings.
+    string_view content;            // Headings.
+};
+
+bool can_contain(Kind parent, Kind child) {
+    switch (parent) {
+    case Kind::document:
+    case Kind::blockquote:
+    case Kind::item:
+        return child != Kind::item;
+    case Kind::list:
+        return child == Kind::item;
+    default:
+        return false;
+    }
+}
+
+string_view without_ending(string_view line) {
+    return line.substr(0, line.find_first_of("\r\n"));
+}
+
+// The last line of a block excludes its line ending.
+std::span<const string_view> block_lines(std::vector<string_view> lines,
+                                         std::pmr::monotonic_buffer_resource& arena) {
+    if (!lines.empty()) {
+        lines.back() = without_ending(lines.back());
+    }
+    return store(lines, arena);
+}
+
+// Joins paragraph lines into inline content without the first line's leading
+// whitespace and the last line's ending. Lines that are not adjacent in the
+// input, because container prefixes separate them, are copied to the arena.
+string_view join_paragraph(std::span<const string_view> lines,
+                           std::pmr::monotonic_buffer_resource& arena) {
+    auto first = lines.front();
+    first.remove_prefix(std::min(first.size(), first.find_first_not_of(" \t")));
+    const auto last = without_ending(lines.back());
+    if (lines.size() == 1) {
+        return without_ending(first);
+    }
+    bool adjacent = true;
+    for (std::size_t index = 1; index < lines.size(); ++index) {
+        adjacent = adjacent &&
+                   lines[index - 1].data() + lines[index - 1].size() == lines[index].data();
+    }
+    if (adjacent) {
+        return {first.data(), static_cast<std::size_t>(last.data() + last.size() - first.data())};
+    }
+    std::size_t size = first.size() + last.size();
+    for (std::size_t index = 1; index + 1 < lines.size(); ++index) {
+        size += lines[index].size();
+    }
+    auto* data = std::pmr::polymorphic_allocator<char>(&arena).allocate(size);
+    auto* out = std::ranges::copy(first, data).out;
+    for (std::size_t index = 1; index + 1 < lines.size(); ++index) {
+        out = std::ranges::copy(lines[index], out).out;
+    }
+    std::ranges::copy(last, out);
+    return {data, size};
+}
+
+// Index of the last source line of a block, for telling whether a blank line
+// separates it from the next block.
+std::size_t end_line(const Node& node) {
+    if (node.children.empty() ||
+        (node.kind != Kind::blockquote && node.kind != Kind::list && node.kind != Kind::item)) {
+        return node.last_line;
+    }
+    const auto child = end_line(*node.children.back());
+    return node.kind == Kind::blockquote ? std::max(node.last_line, child) : child;
+}
+
+bool separated(const Node& block, const Node& next) {
+    return end_line(block) + 1 < next.first_line;
+}
+
+// A list is loose when a blank line separates two of its items, or two
+// blocks directly inside one of its items.
+bool tight(const Node& list) {
+    const auto& items = list.children;
+    for (std::size_t index = 0; index < items.size(); ++index) {
+        if (index + 1 < items.size() && separated(*items[index], *items[index + 1])) {
+            return false;
+        }
+        const auto& children = items[index]->children;
+        for (std::size_t child = 0; child + 1 < children.size(); ++child) {
+            if (separated(*children[child], *children[child + 1])) {
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
+// Matches lines with the CommonMark block algorithm: each line first continues
+// the open containers, then may start new blocks, and its rest is added to the
+// innermost open block, possibly as a lazy paragraph continuation.
 class BlockMatcher {
 public:
     BlockMatcher(string_view input, std::pmr::monotonic_buffer_resource& arena)
         : lines_(split_lines(input)), arena_(arena) {}
 
     std::span<const Block> match() {
-        std::size_t next = front_matter();
-        while (next < lines_.size()) {
-            next = match_block(next);
+        std::vector<Block> blocks;
+        std::size_t next = front_matter(blocks);
+        for (; next < lines_.size(); ++next) {
+            match_line(next);
         }
-        return store(blocks_, arena_);
+        while (tip_ != &root_) {
+            close(*tip_);
+        }
+        for (const auto& child : root_.children) {
+            blocks.push_back(convert(*child));
+        }
+        return store(blocks, arena_);
     }
 
 private:
-    std::size_t front_matter() {
+    enum class Continuation { unmatched, matched, line_consumed };
+
+    std::size_t front_matter(std::vector<Block>& blocks) {
         if (lines_.empty() || lines_.front().text != "---") {
             return 0;
         }
         for (std::size_t last = 1; last < lines_.size(); ++last) {
             if (lines_[last].text == "---" || lines_[last].text == "...") {
-                blocks_.emplace_back(FrontMatter{block_lines(0, last + 1)});
+                std::vector<string_view> lines;
+                for (std::size_t index = 0; index <= last; ++index) {
+                    lines.push_back(lines_[index].full);
+                }
+                blocks.emplace_back(FrontMatter{block_lines(std::move(lines), arena_)});
                 return last + 1;
             }
         }
         return 0;
     }
 
-    std::size_t match_block(std::size_t first) {
-        const auto text = lines_[first].text;
-        if (blank(text)) {
-            return first + 1;
+    void match_line(std::size_t index) {
+        line_ = index;
+        Cursor cursor{lines_[index].full, 0};
+        Node* container = &root_;
+        while (!container->children.empty() && container->children.back()->open) {
+            auto& child = *container->children.back();
+            const auto result = continue_block(child, cursor);
+            if (result == Continuation::line_consumed) {
+                return;
+            }
+            if (result == Continuation::unmatched) {
+                break;
+            }
+            container = &child;
         }
-        const auto indent = measure_indent(text);
-        if (indent.columns >= code_indent) {
-            return indented_code(first);
+        last_matched_ = container;
+        all_closed_ = container == tip_;
+        if (start_blocks(container, cursor)) {
+            add_text(*container, cursor);
         }
+    }
+
+    Continuation continue_block(Node& node, Cursor& cursor) {
+        const auto text = cursor.text();
+        const auto indent = measure_indent(text, cursor.column);
         const auto rest = text.substr(indent.bytes);
-        if (const auto fence = opening_fence(rest, indent.columns)) {
-            return fenced_code(first, *fence);
-        }
-        if (const auto heading = atx_heading(rest)) {
-            blocks_.emplace_back(Heading{heading->level, inlines(heading->content)});
-            return first + 1;
-        }
-        if (const auto kind = html_start(rest, false)) {
-            return html_block(first, kind);
-        }
-        if (thematic_break(rest)) {
-            blocks_.emplace_back(ThematicBreak{});
-            return first + 1;
-        }
-        return paragraph(first);
-    }
-
-    std::size_t indented_code(std::size_t first) {
-        std::size_t end = first + 1;
-        for (std::size_t next = end; next < lines_.size(); ++next) {
-            const auto text = lines_[next].text;
-            if (!blank(text)) {
-                if (measure_indent(text).columns < code_indent) {
-                    break;
+        switch (node.kind) {
+        case Kind::blockquote:
+            if (indent.columns >= code_indent || !rest.starts_with('>')) {
+                return Continuation::unmatched;
+            }
+            cursor = quote_content(cursor, indent);
+            node.last_line = line_;
+            return Continuation::matched;
+        case Kind::item:
+            if (rest.empty()) {
+                if (node.children.empty()) {
+                    return Continuation::unmatched; // An item starts with at most one blank line.
                 }
-                end = next + 1;
+                cursor = advance(cursor, indent.bytes, indent.columns);
+                return Continuation::matched;
             }
-        }
-        std::vector<string_view> literal;
-        for (std::size_t index = first; index < end; ++index) {
-            const auto& line = lines_[index];
-            literal.push_back(strip_indent(index + 1 == end ? line.text : line.full,
-                                           code_indent, arena_));
-        }
-        blocks_.emplace_back(CodeBlock{store(literal, arena_), std::nullopt});
-        return end;
-    }
-
-    std::size_t fenced_code(std::size_t first, const Fence& fence) {
-        std::vector<string_view> literal;
-        string_view closing;
-        std::size_t next = first + 1;
-        for (; next < lines_.size(); ++next) {
-            const auto text = lines_[next].text;
-            const auto indent = measure_indent(text);
-            const auto rest = text.substr(indent.bytes);
-            if (indent.columns < code_indent && closes_fence(rest, fence)) {
-                closing = rest.substr(0, rest.find_first_not_of(fence.opening.front()));
-                ++next;
-                break;
+            if (indent.columns < node.content_indent) {
+                return Continuation::unmatched;
             }
-            literal.push_back(strip_indent(lines_[next].full, fence.indent, arena_));
-        }
-        blocks_.emplace_back(CodeBlock{store(literal, arena_),
-                                       CodeFence{fence.opening, fence.info, closing}});
-        return next;
-    }
-
-    std::size_t html_block(std::size_t first, HtmlKind kind) {
-        std::size_t end = first;
-        if (kind <= 5) {
-            while (end < lines_.size() && !html_ends(kind, lines_[end].text)) {
-                ++end;
-            }
-            end = std::min(end + 1, lines_.size());
-        } else {
-            ++end;
-            while (end < lines_.size() && !html_ends(kind, lines_[end].text)) {
-                ++end;
-            }
-        }
-        blocks_.emplace_back(HtmlBlock{block_lines(first, end)});
-        return end;
-    }
-
-    bool interrupts_paragraph(string_view rest, std::size_t indent) const {
-        return opening_fence(rest, indent) || atx_heading(rest) ||
-               html_start(rest, true) != 0 || thematic_break(rest);
-    }
-
-    std::size_t paragraph(std::size_t first) {
-        std::size_t end = first + 1;
-        for (; end < lines_.size(); ++end) {
-            const auto text = lines_[end].text;
-            if (blank(text)) {
-                break;
-            }
-            const auto indent = measure_indent(text);
+            cursor = strip_columns(cursor, node.content_indent, arena_);
+            return Continuation::matched;
+        case Kind::list:
+            return Continuation::matched;
+        case Kind::paragraph:
+            return rest.empty() ? Continuation::unmatched : Continuation::matched;
+        case Kind::indented_code:
             if (indent.columns >= code_indent) {
+                cursor = strip_columns(cursor, code_indent, arena_);
+            } else if (rest.empty()) {
+                cursor = advance(cursor, indent.bytes, indent.columns);
+            } else {
+                return Continuation::unmatched;
+            }
+            return Continuation::matched;
+        case Kind::fenced_code:
+            if (indent.columns < code_indent && closes_fence(rest, node.fence)) {
+                node.closing = rest.substr(0, rest.find_first_not_of(node.fence.opening.front()));
+                node.last_line = line_;
+                close(node);
+                return Continuation::line_consumed;
+            }
+            cursor = strip_columns(cursor, node.fence.indent, arena_);
+            return Continuation::matched;
+        case Kind::html:
+            return rest.empty() && node.html >= 6 ? Continuation::unmatched
+                                                  : Continuation::matched;
+        default:
+            return Continuation::unmatched;
+        }
+    }
+
+    // Consumes the indentation, the '>', and one optional following space.
+    Cursor quote_content(Cursor cursor, Indent indent) {
+        cursor = advance(cursor, indent.bytes + 1, indent.columns + 1);
+        if (!cursor.full.empty() && space_or_tab(cursor.full.front())) {
+            cursor = strip_columns(cursor, 1, arena_);
+        }
+        return cursor;
+    }
+
+    // Starts the blocks that begin on the rest of the line and moves container
+    // to the innermost one. Returns false if the line is fully consumed.
+    bool start_blocks(Node*& container, Cursor& cursor) {
+        while (container->kind != Kind::fenced_code && container->kind != Kind::indented_code &&
+               container->kind != Kind::html) {
+            const auto text = cursor.text();
+            const auto indent = measure_indent(text, cursor.column);
+            const auto rest = text.substr(indent.bytes);
+            if (indent.columns >= code_indent) {
+                if (tip_->kind != Kind::paragraph && !rest.empty()) {
+                    cursor = strip_columns(cursor, code_indent, arena_);
+                    close_unmatched();
+                    container = &add(Kind::indented_code);
+                }
+                return true;
+            }
+            if (rest.starts_with('>')) {
+                cursor = quote_content(cursor, indent);
+                close_unmatched();
+                container = &add(Kind::blockquote);
                 continue;
             }
-            const auto rest = text.substr(indent.bytes);
-            if (const auto level = setext_level(rest)) {
-                const auto start = definitions(first, end);
-                if (start == end) {
-                    return end; // The underline starts a new block.
+            if (const auto heading = atx_heading(rest)) {
+                close_unmatched();
+                auto& node = add(Kind::heading);
+                node.level = heading->level;
+                node.content = heading->content;
+                close(node);
+                return false;
+            }
+            if (const auto fence = opening_fence(rest, indent.columns)) {
+                close_unmatched();
+                add(Kind::fenced_code).fence = *fence;
+                return false;
+            }
+            const bool in_paragraph = container->kind == Kind::paragraph;
+            const bool maybe_lazy = !all_closed_ && tip_->kind == Kind::paragraph;
+            if (const auto kind = html_start(rest, in_paragraph || maybe_lazy)) {
+                close_unmatched();
+                container = &add(Kind::html);
+                container->html = kind;
+                return true;
+            }
+            if (in_paragraph) {
+                if (const auto level = setext_level(rest)) {
+                    extract_definitions(*container);
+                    if (!container->lines.empty()) {
+                        container->kind = Kind::heading;
+                        container->level = level;
+                        container->content = join_paragraph(container->lines, arena_);
+                        container->last_line = line_;
+                        container->open = false;
+                        tip_ = container->parent;
+                        return false;
+                    }
                 }
-                blocks_.emplace_back(Heading{level, inlines(content(start, end))});
-                return end + 1;
             }
-            if (interrupts_paragraph(rest, indent.columns)) {
-                break;
+            if (thematic_break(rest)) {
+                close_unmatched();
+                close(add(Kind::thematic_break));
+                return false;
             }
+            if (const auto marker = list_marker(rest, in_paragraph)) {
+                container = &start_item(*marker, cursor, indent);
+                continue;
+            }
+            return true;
         }
-        if (const auto start = definitions(first, end); start < end) {
-            blocks_.emplace_back(Paragraph{inlines(content(start, end))});
-        }
-        return end;
+        return true;
     }
 
-    // Adds the link reference definitions that start the paragraph lines
-    // [first, end) and returns the first line after them.
-    std::size_t definitions(std::size_t first, std::size_t end) {
-        while (first < end) {
-            const auto source = content(first, end);
-            const auto offset = definition_end(source);
-            if (!offset) {
+    Node& start_item(const ListMarker& marker, Cursor& cursor, Indent indent) {
+        constexpr std::size_t max_padding = 4;
+        cursor = advance(cursor, indent.bytes + marker.size, indent.columns + marker.size);
+        const auto after = cursor.text();
+        const auto spaces = measure_indent(after, cursor.column);
+        std::size_t padding = marker.size + spaces.columns;
+        // Content that starts with indented code, or an empty first line, starts
+        // one column after the marker.
+        if (spaces.columns > max_padding || spaces.bytes == after.size()) {
+            padding = marker.size + 1;
+            cursor = strip_columns(cursor, 1, arena_);
+        } else {
+            cursor = strip_columns(cursor, spaces.columns, arena_);
+        }
+        close_unmatched();
+        if (tip_->kind != Kind::list || !same_list(tip_->marker, marker)) {
+            add(Kind::list).marker = marker;
+        }
+        auto& item = add(Kind::item);
+        item.marker = marker;
+        item.content_indent = indent.columns + padding;
+        return item;
+    }
+
+    void add_text(Node& container, Cursor cursor) {
+        const bool blank_line = blank(cursor.text());
+        if (!all_closed_ && !blank_line && tip_->kind == Kind::paragraph) {
+            add_line(*tip_, spaced_indent(*tip_, cursor)); // Lazy continuation.
+            return;
+        }
+        close_unmatched();
+        switch (container.kind) {
+        case Kind::fenced_code:
+            container.lines.push_back(cursor.full);
+            container.last_line = line_;
+            break;
+        case Kind::indented_code:
+            add_line(container, cursor);
+            break;
+        case Kind::html:
+            add_line(container,
+                     container.lines.empty() ? spaced_indent(container, cursor) : cursor);
+            if (container.html <= 5 && html_ends(container.html, cursor.text())) {
+                close(container);
+            }
+            break;
+        case Kind::paragraph:
+            add_line(container, spaced_indent(container, cursor));
+            break;
+        default:
+            if (!blank_line) {
+                auto& paragraph = add(Kind::paragraph);
+                add_line(paragraph, spaced_indent(paragraph, cursor));
+            }
+        }
+    }
+
+    // The formatter's container prefixes can end at other columns than the
+    // source's, which would change the width of tabs in the indentation of
+    // paragraph and HTML lines inside containers. Those tabs are written as spaces.
+    Cursor spaced_indent(const Node& block, Cursor cursor) {
+        const auto indent = measure_indent(cursor.text(), cursor.column);
+        if (block.parent == &root_ ||
+            cursor.full.substr(0, indent.bytes).find('\t') == string_view::npos) {
+            return cursor;
+        }
+        const auto rest = cursor.full.substr(indent.bytes);
+        auto* data = std::pmr::polymorphic_allocator<char>(&arena_)
+                         .allocate(indent.columns + rest.size());
+        std::fill_n(data, indent.columns, ' ');
+        std::ranges::copy(rest, data + indent.columns);
+        return {{data, indent.columns + rest.size()}, cursor.column};
+    }
+
+    void add_line(Node& node, Cursor cursor) {
+        node.lines.push_back(cursor.full);
+        if (!blank(cursor.text())) {
+            node.last_line = line_;
+        }
+    }
+
+    Node& add(Kind kind) {
+        while (!can_contain(tip_->kind, kind)) {
+            close(*tip_);
+        }
+        auto node = std::make_unique<Node>();
+        node->kind = kind;
+        node->parent = tip_;
+        node->first_line = line_;
+        node->last_line = line_;
+        tip_->children.push_back(std::move(node));
+        tip_ = tip_->children.back().get();
+        return *tip_;
+    }
+
+    void close_unmatched() {
+        if (all_closed_) {
+            return;
+        }
+        while (tip_ != last_matched_) {
+            close(*tip_);
+        }
+        all_closed_ = true;
+    }
+
+    void close(Node& node) {
+        node.open = false;
+        tip_ = node.parent;
+        if (node.kind == Kind::indented_code) {
+            while (blank(without_ending(node.lines.back()))) {
+                node.lines.pop_back(); // The first line is never blank.
+            }
+        } else if (node.kind == Kind::paragraph) {
+            extract_definitions(node);
+            if (node.lines.empty()) {
+                node.parent->children.pop_back(); // Destroys node.
+            }
+        }
+    }
+
+    // Moves the link reference definitions that start the paragraph before it.
+    void extract_definitions(Node& paragraph) {
+        auto& siblings = paragraph.parent->children;
+        std::size_t first = 0;
+        while (first < paragraph.lines.size()) {
+            const auto lines = std::span(paragraph.lines).subspan(first);
+            const auto lead = lines.front().find_first_not_of(" \t");
+            if (lines.front()[lead] != '[') {
+                break; // Avoids joining lines that cannot start a definition.
+            }
+            const auto source = join_paragraph(lines, arena_);
+            const auto end = definition_end(source);
+            if (!end) {
                 break;
             }
-            const auto* stop = source.data() + *offset;
-            auto last = first;
-            while (lines_[last].text.data() + lines_[last].text.size() != stop) {
+            // Find the line whose text ends where the definition ends.
+            std::size_t last = 0;
+            std::size_t text_end = without_ending(lines.front()).size() - lead;
+            std::size_t next_line = lines.front().size() - lead;
+            while (text_end != *end) {
                 ++last;
+                text_end = next_line + without_ending(lines[last]).size();
+                next_line += lines[last].size();
             }
-            blocks_.emplace_back(LinkReferenceDefinition{block_lines(first, last + 1)});
-            first = last + 1;
+            labels_.add(definition_label(source));
+            auto definition = std::make_unique<Node>();
+            definition->kind = Kind::definition;
+            definition->parent = paragraph.parent;
+            definition->open = false;
+            definition->first_line = paragraph.first_line + first;
+            definition->last_line = paragraph.first_line + first + last;
+            definition->lines.assign(lines.begin(),
+                                     lines.begin() + static_cast<std::ptrdiff_t>(last + 1));
+            siblings.insert(siblings.end() - 1, std::move(definition));
+            first += last + 1;
         }
-        return first;
+        paragraph.lines.erase(paragraph.lines.begin(),
+                              paragraph.lines.begin() + static_cast<std::ptrdiff_t>(first));
+        paragraph.first_line += first;
     }
 
-    // Paragraph content from the first line's text to the end of the last line's text.
-    string_view content(std::size_t first, std::size_t end) const {
-        const auto start = lines_[first].text;
-        const auto* begin = start.data() + measure_indent(start).bytes;
-        const auto last = lines_[end - 1].text;
-        return {begin, static_cast<std::size_t>(last.data() + last.size() - begin)};
+    std::span<const Block> convert_children(const Node& node) {
+        std::vector<Block> blocks;
+        for (const auto& child : node.children) {
+            blocks.push_back(convert(*child));
+        }
+        return store(blocks, arena_);
     }
 
-    std::span<const string_view> block_lines(std::size_t first, std::size_t end) {
-        std::vector<string_view> result;
-        for (std::size_t index = first; index < end; ++index) {
-            result.push_back(index + 1 == end ? lines_[index].text : lines_[index].full);
+    Block convert(const Node& node) {
+        switch (node.kind) {
+        case Kind::blockquote:
+            return Blockquote{convert_children(node)};
+        case Kind::list: {
+            std::vector<ListItem> items;
+            for (const auto& item : node.children) {
+                items.push_back(ListItem{convert_children(*item)});
+            }
+            return List{node.marker.ordered ? std::optional(node.marker.start) : std::nullopt,
+                        tight(node), store(items, arena_)};
         }
-        return store(result, arena_);
+        case Kind::paragraph:
+            return Paragraph{inlines(join_paragraph(node.lines, arena_))};
+        case Kind::heading:
+            return Heading{node.level, inlines(node.content)};
+        case Kind::thematic_break:
+            return ThematicBreak{};
+        case Kind::fenced_code:
+            return CodeBlock{store(node.lines, arena_),
+                             CodeFence{node.fence.opening, node.fence.info, node.closing}};
+        case Kind::indented_code:
+            return CodeBlock{block_lines(node.lines, arena_), std::nullopt};
+        case Kind::html:
+            return HtmlBlock{block_lines(node.lines, arena_)};
+        case Kind::definition:
+            return LinkReferenceDefinition{block_lines(node.lines, arena_)};
+        default:
+            throw std::logic_error("unexpected block kind");
+        }
     }
 
     std::span<const Inline> inlines(string_view source) {
-        return match_inline(source, arena_);
+        return match_inline(source, arena_, labels_);
     }
 
     std::vector<Line> lines_;
     std::pmr::monotonic_buffer_resource& arena_;
-    std::vector<Block> blocks_;
+    Node root_;
+    Node* tip_ = &root_;          // The innermost open block.
+    Node* last_matched_ = &root_; // The innermost block the current line continued.
+    bool all_closed_ = true;      // Whether blocks the line did not continue are closed.
+    std::size_t line_ = 0;        // Index of the current source line.
+    LinkReferenceLabels labels_;
 };
+
+void collect_labels(std::span<const Block> blocks, LinkReferenceLabels& labels) {
+    for (const auto& block : blocks) {
+        if (const auto* definition = std::get_if<LinkReferenceDefinition>(&block)) {
+            std::string source;
+            for (const auto line : definition->lines) {
+                source += line;
+            }
+            labels.add(definition_label(trim(source)));
+        } else if (const auto* quote = std::get_if<Blockquote>(&block)) {
+            collect_labels(quote->children, labels);
+        } else if (const auto* list = std::get_if<List>(&block)) {
+            for (const auto& item : list->items) {
+                collect_labels(item.children, labels);
+            }
+        }
+    }
+}
 
 } // namespace
 
@@ -609,6 +1036,12 @@ std::optional<std::string> match_blocks(Document& document) {
     }
     document.blocks = BlockMatcher(input, document.arena).match();
     return std::nullopt;
+}
+
+LinkReferenceLabels link_reference_labels(std::span<const Block> blocks) {
+    LinkReferenceLabels labels;
+    collect_labels(blocks, labels);
+    return labels;
 }
 
 } // namespace blitz_md
