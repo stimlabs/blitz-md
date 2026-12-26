@@ -1,0 +1,64 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "release-v*"
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    strategy:
+      matrix:
+        include:
+          - arch: x86_64
+            runner: ubuntu-24.04
+          - arch: aarch64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 15
+    env:
+      BINARY: blitz-md-linux-${{ matrix.arch }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Configure
+        run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_EXE_LINKER_FLAGS="-static -s"
+
+      - name: Build
+        run: cmake --build build --parallel "$(nproc)"
+
+      - name: Test
+        run: ctest --test-dir build --parallel "$(nproc)" --output-on-failure --no-tests=error
+
+      - name: Check that the binary is statically linked
+        run: readelf -d build/blitz-md | grep "There is no dynamic section"
+
+      - name: Name the binary after its platform
+        run: cp build/blitz-md "$BINARY"
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ${{ env.BINARY }}
+          path: ${{ env.BINARY }}
+          if-no-files-found: error
+
+  publish:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: gh release create "$GITHUB_REF_NAME" dist/blitz-md-linux-x86_64 dist/blitz-md-linux-aarch64 --verify-tag --title "Blitz-MD ${GITHUB_REF_NAME#release-}" --notes ""
