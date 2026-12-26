@@ -88,6 +88,37 @@ void require_source_nesting(std::string_view source, std::size_t depth) {
             "unexpected source nesting depth for: " + std::string(source));
 }
 
+// Describes the inline tree, nesting the children of emphasis and the labels
+// of links and images in brackets, such as "TE[TS[T]]".
+std::string inline_structure(std::span<const Inline> nodes) {
+    constexpr char node_kinds[] = {'T', 'E', 'S', 'C', 's', 'h', 'L', 'I', 'V'};
+    static_assert(sizeof(node_kinds) == std::variant_size_v<Inline>);
+    std::string result;
+    for (const auto& node : nodes) {
+        result += node_kinds[node.index()];
+        std::span<const Inline> children;
+        if (const auto* emphasis = std::get_if<Emphasis>(&node)) {
+            children = emphasis->children;
+        } else if (const auto* strong = std::get_if<StrongEmphasis>(&node)) {
+            children = strong->children;
+        } else if (const auto* link = std::get_if<Link>(&node)) {
+            children = link->label;
+        } else if (const auto* image = std::get_if<Image>(&node)) {
+            children = image->label;
+        } else {
+            continue;
+        }
+        result += '[' + inline_structure(children) + ']';
+    }
+    return result;
+}
+
+void require_structure(std::string_view source, std::string_view expected) {
+    std::pmr::monotonic_buffer_resource arena;
+    const auto structure = inline_structure(match_inline(source, arena));
+    require(structure == expected, "unexpected nesting " + structure + " for: " + std::string(source));
+}
+
 std::string_view example(int number) {
     std::string_view source = corpus.get_example(number).markdown;
     if (source.ends_with('\n')) {
@@ -533,4 +564,155 @@ BLITZ_MD_TEST(inline_link_reference_labels_fold_unicode_case) {
     require(!references.contains("\u00e5rger"), "expected different letters to stay distinct");
     check_links("[\u00e4RGER] [x][\u00c4RGER] [\u00df][]", "[\u00e4RGER] [x][\u00c4RGER] [\u00df][]",
                 "LTLTL", references);
+}
+
+BLITZ_MD_TEST(inline_backslash_escapes_and_entities_in_joined_lines) {
+    check_inline(example(14),
+        R"(\*not emphasized* \<br/> not a tag \[not a link](/foo) \`not code` 1\. not a list )"
+        R"(\* not a list \# not a heading \[foo]: /url "not a reference" )"
+        R"(\&ouml; not a character entity)", "TsTsTsTsTsTsTsTsT");
+    check_inline(example(15), example(15), "TE");
+    check_inline(example(28), "&nbsp &x; &#; &#x; &#87654321; &#abcdef0; &ThisIsNotDefined; &hi?;",
+                 "TsTsTsT");
+    check_inline(example(37), "&#42;foo&#42; *foo*", "TsE");
+    check_inline(example(40), example(40), "T");
+    check_inline(example(41), example(41), "T");
+    check_links(example(22), example(22), "L");
+    check_links(example(32), example(32), "L");
+}
+
+BLITZ_MD_TEST(inline_code_spans_take_precedence_over_other_inlines) {
+    check_inline(example(327), example(327), "CT");
+    check_inline(example(334), "`\u00a0` `  `", "CsC");
+    check_inline(example(341), example(341), "TC");
+    check_links(example(342), example(342), "TCT");
+    check_inline(example(345), example(345), "CT");
+}
+
+BLITZ_MD_TEST(inline_emphasis_flanking_rules) {
+    check_inline(example(350), example(350), "E");
+    check_inline(example(355), example(355), "TE");
+    check_inline(example(356), example(356), "TET");
+    check_inline(example(370), example(370), "ET");
+    for (const int number : {371, 372, 391, 392, 397, 398}) {
+        check_inline(example(number), example(number), "T");
+    }
+    check_inline(example(364), "foo-*(bar)*", "TE");
+    check_inline(example(367), "*foo bar *", "TsT");
+    check_inline(example(376), "*foo_bar_baz*", "E");
+    check_inline(example(377), "*(bar)*.", "ET");
+    check_inline(example(378), example(378), "S");
+    check_inline(example(381), example(381), "TS");
+    check_inline(example(384), "__ foo bar__", "TsT");
+    check_inline(example(390), "foo-**(bar)**", "TS");
+    check_inline(example(396), example(396), "ST");
+    check_inline(example(402), "**foo__bar__baz**", "S");
+    check_inline(example(403), "**(bar)**.", "ST");
+}
+
+BLITZ_MD_TEST(inline_emphasis_nests_inside_other_emphasis) {
+    require_structure(example(373), "E[TE[T]T]");
+    check_inline(example(373), "*(foo)*", "E");
+    require_structure(example(393), "E[TS[T]T]");
+    check_inline(example(393), example(393), "E");
+    require_structure(example(399), "E[TS[T]T]");
+    check_inline(example(399), "*(**foo**)*", "E");
+    check_inline(example(394),
+        "**Gomphocarpus (*Gomphocarpus physocarpus*, syn. *Asclepias physocarpa*)**", "S");
+    check_inline(example(395), example(395), "S");
+    require_structure(example(410), "E[TS[T]T]");
+    check_inline(example(410), example(410), "E");
+    require_structure(example(413), "E[S[T]T]");
+    check_inline(example(413), example(413), "E");
+    for (const int number : {414, 415}) {
+        require_structure(example(number), "E[TS[T]]");
+        check_inline(example(number), example(number), "E");
+    }
+    require_structure(example(416), "TE[S[T]]T");
+    check_inline(example(416), example(416), "TET");
+    require_structure(example(423), "S[TsT]");
+    check_inline(example(423), "**foo bar**", "S");
+    for (const int number : {428, 429}) {
+        require_structure(example(number), "S[TE[T]T]");
+        check_inline(example(number), example(number), "S");
+    }
+    require_structure(example(431), "S[TE[T]]");
+    check_inline(example(431), example(431), "S");
+    require_structure(example(432), "S[TE[TS[T]sT]T]");
+    check_inline(example(432), "**foo *bar **baz** bim* bop**", "S");
+    check_inline(example(438), example(438), "TE");
+    check_inline(example(441), example(441), "TS");
+}
+
+BLITZ_MD_TEST(inline_emphasis_merges_bold_directly_inside_bold) {
+    require_structure(example(425), "S[TS[T]T]");
+    check_inline(example(425), "**foo bar baz**", "S");
+    require_structure(example(426), "S[S[T]T]");
+    check_inline(example(426), "**foo bar**", "S");
+    require_structure(example(427), "S[TS[T]]");
+    check_inline(example(427), "**foo bar**", "S");
+}
+
+BLITZ_MD_TEST(inline_emphasis_around_links_keeps_link_labels) {
+    for (const int number : {404, 422}) {
+        check_links(example(number), example(number), number == 404 ? "E" : "S");
+    }
+    require_structure(example(419), "E[TL[E[T]]]");
+    check_links(example(419), example(419), "E");
+    require_structure(example(433), "S[TL[E[T]]]");
+    check_links(example(433), example(433), "S");
+    check_links(example(473), example(473), "TL");
+    check_links(example(474), example(474), "TL");
+}
+
+BLITZ_MD_TEST(inline_emphasis_leaves_unmatched_delimiters_as_text) {
+    check_inline(example(444), example(444), "TS");
+    check_inline(example(445), example(445), "TE");
+    check_inline(example(446), example(446), "ST");
+    check_inline(example(447), example(447), "ET");
+    check_inline(example(449), R"(foo *\_*)", "TE");
+    check_inline(example(452), R"(foo **\_**)", "TS");
+    check_inline(example(454), "_*foo*", "TE");
+    check_inline(example(455), "*foo*_", "ET");
+    check_inline(example(456), "_**foo**", "TS");
+    check_inline(example(457), "___*foo*", "TE");
+    check_inline(example(458), "**foo**_", "ST");
+    check_inline(example(459), "*foo*___", "ET");
+    check_inline(example(471), example(471), "TS");
+    check_inline(example(472), example(472), "TE");
+}
+
+BLITZ_MD_TEST(inline_emphasis_yields_to_html_and_autolinks) {
+    for (const int number : {475, 476, 477, 480, 481}) {
+        check_inline(example(number), example(number), "TV");
+    }
+}
+
+BLITZ_MD_TEST(inline_autolinks_accept_any_scheme) {
+    for (const int number : {595, 596, 599, 600, 601}) {
+        check_inline(example(number), example(number), "V");
+    }
+    for (const int number : {607, 610, 611, 612}) {
+        check_inline(example(number), example(number), "T");
+    }
+}
+
+BLITZ_MD_TEST(inline_raw_html_tags_and_non_tags) {
+    check_inline(example(613), example(613), "VVV");
+    check_inline(example(614), example(614), "VV");
+    check_inline(example(617), example(617), "TV");
+    check_inline(example(618), example(618), "T");
+    check_inline(example(621), "< a>< foo><bar/ > <foo bar=baz bim!bop />", "TsTsTsT");
+    check_inline(example(623), example(623), "VV");
+}
+
+BLITZ_MD_TEST(inline_hard_breaks_inside_emphasis) {
+    for (const int number : {638, 639}) {
+        require_structure(example(number), "E[ThT]");
+        check_inline(example(number), "*foo\\\nbar*", "E");
+    }
+}
+
+BLITZ_MD_TEST(inline_textual_content_is_kept) {
+    check_inline(example(651), example(651), "T");
 }
