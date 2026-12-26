@@ -64,6 +64,27 @@ BLITZ_MD_TEST(document_equivalence_compares_heading_line_breaks_as_spaces) {
     const std::array<std::string_view, 1> code_other{"a  b"};
     const std::array<Inline, 1> code_different{CodeSpan{code_other, 1}};
     unequal(Heading{1, code}, Heading{1, code_different}, "document.blocks[0].inlines[0].literal");
+
+    const std::array<Inline, 1> label{Text{"link"}};
+    const std::array<std::string_view, 2> target_lines{"(/url\r\n", "  \"title\")"};
+    const std::array<std::string_view, 1> target_line{"(/url   \"title\")"};
+    const std::array<std::string_view, 1> target_other{"(/url  \"title\")"};
+    const std::array<Inline, 1> link{Link{label, target_lines}};
+    const std::array<Inline, 1> link_joined{Link{label, target_line}};
+    const std::array<Inline, 1> link_different{Link{label, target_other}};
+    equal(Heading{1, link}, Heading{1, link_joined});
+    unequal(Heading{1, link}, Heading{1, link_different}, "document.blocks[0].inlines[0].target");
+    unequal(Paragraph{link}, Paragraph{link_joined}, "document.blocks[0].inlines[0].target.lines[0]");
+
+    const std::array<std::string_view, 2> html_lines{"<span\n", " class=\"x\">"};
+    const std::array<std::string_view, 1> html_line{"<span  class=\"x\">"};
+    const std::array<std::string_view, 1> html_other{"<span class=\"x\">"};
+    const std::array<Inline, 1> html{VerbatimInline{html_lines}};
+    const std::array<Inline, 1> html_joined{VerbatimInline{html_line}};
+    const std::array<Inline, 1> html_different{VerbatimInline{html_other}};
+    equal(Heading{1, html}, Heading{1, html_joined});
+    unequal(Heading{1, html}, Heading{1, html_different}, "document.blocks[0].inlines[0]");
+    unequal(Paragraph{html}, Paragraph{html_joined}, "document.blocks[0].inlines[0].lines[0]");
 }
 
 BLITZ_MD_TEST(document_equivalence_flattens_only_matching_emphasis) {
