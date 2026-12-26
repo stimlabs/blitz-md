@@ -378,15 +378,22 @@ void escape_closing_hashes(InlineOutput& output) {
     }
 }
 
+// Where the inline content is written, which decides the escapes it needs.
+enum class Context { paragraph, heading, table_cell, row_start_cell };
+
 void write_formatted(std::span<const Inline> children, ByteOutput& output,
-                     const LinkReferenceLabels& references, bool single_line) {
+                     const LinkReferenceLabels& references, Context context) {
     InlineOutput candidate;
-    candidate.single_line = single_line;
+    candidate.single_line = context != Context::paragraph;
     write_inlines(detail::collect_inlines(children), candidate);
-    if (single_line) {
-        escape_closing_hashes(candidate);
-    } else {
+    if (context == Context::paragraph) {
         escape_block_syntax(candidate);
+    } else if (context == Context::heading) {
+        escape_closing_hashes(candidate);
+    } else if (context == Context::row_start_cell) {
+        // A header row written after a blank line, rather than as a paragraph's
+        // continuation line, could otherwise start a list item.
+        escape_line_start(candidate, 0, false);
     }
     escape_literal_stars(candidate, references);
     if (!candidate.bytes.empty()) {
@@ -398,12 +405,18 @@ void write_formatted(std::span<const Inline> children, ByteOutput& output,
 
 void format_inline(std::span<const Inline> children, ByteOutput& output,
                    const LinkReferenceLabels& references) {
-    write_formatted(children, output, references, false);
+    write_formatted(children, output, references, Context::paragraph);
 }
 
 void format_inline_on_one_line(std::span<const Inline> children, ByteOutput& output,
                                const LinkReferenceLabels& references) {
-    write_formatted(children, output, references, true);
+    write_formatted(children, output, references, Context::heading);
+}
+
+void format_inline_in_cell(std::span<const Inline> children, ByteOutput& output,
+                           const LinkReferenceLabels& references, bool starts_row) {
+    write_formatted(children, output, references,
+                    starts_row ? Context::row_start_cell : Context::table_cell);
 }
 
 } // namespace blitz_md
