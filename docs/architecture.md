@@ -3,8 +3,9 @@
 ## Source layout
 
 - `src/main.cpp` forwards arguments and streams to the CLI.
-- `src/cli.cpp` parses arguments, reports results, and determines the exit code.
+- `src/cli.cpp` parses arguments, checks or rewrites each file, reports results, and determines the exit code.
 - `src/files.cpp` discovers Markdown files and handles reads and writes.
+- `src/format.cpp` matches and formats one document. The executable passes it to the CLI as the formatter.
 - `src/matching/` contains the matching module, with block matching in `blocks.cpp` and inline matching in `inline.cpp`.
 - `src/formatting/` contains the block formatter in `blocks.cpp`, the inline formatter in `inline.cpp`, and the byte output interface.
 - `src/document.hpp` defines the document model shared by the matcher and formatter.
@@ -17,15 +18,13 @@ Each module except `main.cpp` declares its interface in a `.hpp` header next to 
 
 Once a file is read, matching and formatting run entirely in memory with no filesystem dependencies.
 
-Until the formatter is connected, the executable uses an identity formatter. CLI tests inject a formatter that returns replacement bytes, and `--check` compares the complete strings.
-
 Blitz-MD is written in C++20 and built with CMake, and its tests run through CTest. The formatter and its tests use only the C++ standard library. The tests therefore include their own small test runner and a minimal JSON reader for the corpus.
 
 ## Matching and formatting
 
 The matcher identifies Markdown structure and captures the content needed to format it. The formatter applies the formatting rules to those findings and emits canonical Markdown through one byte output interface. That interface also writes the open containers' prefixes, `> ` and list indentation, before the first byte of each line. Blockquotes and list items push their prefix when they open and pop it when they close, and a list item's first line gets its marker instead of the indentation. Blank lines get the prefixes without trailing whitespace, such as a bare `>`. Every line therefore gets its prefix, including lines after a hard break or after a line ending inside a code span.
 
-- `--check` compares emitted bytes with the input as they are produced, without buffering a second document. It stops at the first mismatch and checks for leftover input when formatting ends.
+- `--check` compares emitted bytes with the input as they are produced, without buffering the output. At the first mismatch, the output reports through `stopped()` that further bytes no longer matter, and the formatter ends before the next block, list item, or table row. If no mismatch occurs, `--check` looks for leftover input when formatting ends.
 - `--write` collects emitted bytes in memory. The file is rewritten only if those bytes differ from the input.
 
 ## Matching algorithm

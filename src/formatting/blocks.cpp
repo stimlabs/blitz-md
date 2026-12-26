@@ -77,6 +77,9 @@ void format_table(const Table& table, ByteOutput& output, const LinkReferenceLab
     output.write(trim_end(table.delimiter));
     output.write("\n");
     for (const auto& row : table.rows) {
+        if (output.stopped()) {
+            return;
+        }
         format_row(row, output, references);
     }
 }
@@ -148,6 +151,9 @@ public:
     void format_blocks(std::span<const Block> blocks, bool tight,
                        std::size_t markers_on_line = 0) {
         for (std::size_t index = 0; index < blocks.size(); ++index) {
+            if (output_.stopped()) {
+                return;
+            }
             if (index > 0) {
                 if (needs_list_separator(blocks[index - 1], blocks[index])) {
                     if (!tight) {
@@ -178,6 +184,9 @@ private:
     // Each item's continuation lines align with the text after its own marker.
     void format_list(const List& list, std::size_t markers_on_line) {
         for (std::size_t index = 0; index < list.items.size(); ++index) {
+            if (output_.stopped()) {
+                return;
+            }
             if (index > 0) {
                 if (!list.tight) {
                     output_.write("\n");

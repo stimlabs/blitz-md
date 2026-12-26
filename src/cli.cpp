@@ -1,5 +1,6 @@
 #include "cli.hpp"
 #include "files.hpp"
+#include "formatting/byte_output.hpp"
 
 #include <filesystem>
 #include <optional>
@@ -12,10 +13,52 @@ namespace {
 
 constexpr auto mode_error = "blitz-md: expected exactly one of --check and --write\n";
 
-void report_errors(std::ostream& output, const std::vector<FileError>& errors) {
-    for (const auto& error : errors) {
-        output << error.path.string() << ": " << error.message << '\n';
+// In --check, a changed file is one that needs formatting.
+enum class FileResult { unchanged, changed, failed };
+
+void report_error(std::ostream& errors, const std::filesystem::path& path,
+                  std::string_view message) {
+    errors << path.string() << ": " << message << '\n';
+}
+
+FileResult fail(std::ostream& errors, const std::filesystem::path& path,
+                std::string_view message) {
+    report_error(errors, path, message);
+    return FileResult::failed;
+}
+
+// Compares the file with its formatted bytes as they are produced.
+FileResult check_file(const std::filesystem::path& path, const Formatter& format,
+                      std::ostream& errors) {
+    std::string content;
+    if (const auto error = read_file(path, content)) {
+        return fail(errors, path, *error);
     }
+    CompareOutput comparison(content);
+    if (const auto error = format(content, comparison)) {
+        return fail(errors, path, *error);
+    }
+    return comparison.matches() ? FileResult::unchanged : FileResult::changed;
+}
+
+// Writes the formatted bytes to the file only if they differ from its content.
+FileResult rewrite_file(const std::filesystem::path& path, const Formatter& format,
+                        std::ostream& errors) {
+    std::string content;
+    if (const auto error = read_file(path, content)) {
+        return fail(errors, path, *error);
+    }
+    BufferOutput formatted;
+    if (const auto error = format(content, formatted)) {
+        return fail(errors, path, *error);
+    }
+    if (formatted.bytes() == content) {
+        return FileResult::unchanged;
+    }
+    if (const auto error = write_file(path, formatted.bytes())) {
+        return fail(errors, path, *error);
+    }
+    return FileResult::changed;
 }
 
 } // namespace
@@ -48,34 +91,35 @@ int run_cli(std::span<const char* const> arguments, std::ostream& output,
     }
 
     const auto discovery = discover_markdown_files(paths);
-    report_errors(errors, discovery.errors);
-
-    bool needs_formatting = false;
-    const auto processing = process_files(
-        discovery.paths, [&](const auto& path, auto input) -> std::optional<std::string> {
-            auto formatted = format(input);
-            if (*mode == Mode::write) {
-                return formatted;
-            }
-            if (formatted != input) {
-                output << path.string() << '\n';
-                needs_formatting = true;
-            }
-            return std::nullopt;
-        });
-    for (const auto& path : processing.written) {
-        output << path.string() << '\n';
+    for (const auto& error : discovery.errors) {
+        report_error(errors, error.path, error.message);
     }
-    report_errors(errors, processing.errors);
+
+    const auto process_file = *mode == Mode::check ? check_file : rewrite_file;
+    bool failed = !discovery.errors.empty();
+    bool changed = false;
+    for (const auto& path : discovery.paths) {
+        switch (process_file(path, format, errors)) {
+        case FileResult::unchanged:
+            break;
+        case FileResult::changed:
+            output << path.string() << '\n';
+            changed = true;
+            break;
+        case FileResult::failed:
+            failed = true;
+            break;
+        }
+    }
     output.flush();
     if (!output) {
         errors << "blitz-md: could not write to stdout\n";
         return 1;
     }
-    if (!discovery.errors.empty() || !processing.errors.empty()) {
+    if (failed) {
         return 1;
     }
-    return needs_formatting ? 2 : 0;
+    return *mode == Mode::check && changed ? 2 : 0;
 }
 
 } // namespace blitz_md

@@ -33,41 +33,6 @@ void enqueue(Candidates& pending, const fs::path& path, fs::file_status status) 
     }
 }
 
-std::optional<FileError> read_file(const fs::path& path, std::string& content) {
-    std::ifstream stream(path, std::ios::binary);
-    if (!stream) {
-        return FileError{path, "could not open file for reading"};
-    }
-
-    std::array<char, 8192> buffer;
-    while (stream.read(buffer.data(), buffer.size()) || stream.gcount() != 0) {
-        content.append(buffer.data(), static_cast<std::size_t>(stream.gcount()));
-    }
-    if (stream.bad() || !stream.eof()) {
-        return FileError{path, "could not read file"};
-    }
-    if (content.find('\0') != std::string::npos) {
-        return FileError{path, "file contains a NUL byte"};
-    }
-    return std::nullopt;
-}
-
-std::optional<FileError> write_file(const fs::path& path, std::string_view content) {
-    if (content.size() > static_cast<std::size_t>(std::numeric_limits<std::streamsize>::max())) {
-        return FileError{path, "file is too large to write"};
-    }
-    std::ofstream stream(path, std::ios::binary | std::ios::trunc);
-    if (!stream) {
-        return FileError{path, "could not open file for writing"};
-    }
-    stream.write(content.data(), static_cast<std::streamsize>(content.size()));
-    stream.close();
-    if (!stream) {
-        return FileError{path, "could not write file"};
-    }
-    return std::nullopt;
-}
-
 } // namespace
 
 FileDiscovery discover_markdown_files(std::span<const fs::path> arguments) {
@@ -127,24 +92,37 @@ FileDiscovery discover_markdown_files(std::span<const fs::path> arguments) {
     return result;
 }
 
-FileProcessing process_files(std::span<const fs::path> paths, const FileProcessor& process) {
-    FileProcessing result;
-    for (const auto& path : paths) {
-        std::string original;
-        if (auto error = read_file(path, original)) {
-            result.errors.push_back(*error);
-            continue;
-        }
-        const auto replacement = process(path, original);
-        if (replacement && *replacement != original) {
-            if (auto error = write_file(path, *replacement)) {
-                result.errors.push_back(*error);
-            } else {
-                result.written.push_back(path);
-            }
-        }
+std::optional<std::string> read_file(const fs::path& path, std::string& content) {
+    content.clear();
+    std::ifstream stream(path, std::ios::binary);
+    if (!stream) {
+        return "could not open file for reading";
     }
-    return result;
+
+    std::array<char, 8192> buffer;
+    while (stream.read(buffer.data(), buffer.size()) || stream.gcount() != 0) {
+        content.append(buffer.data(), static_cast<std::size_t>(stream.gcount()));
+    }
+    if (stream.bad() || !stream.eof()) {
+        return "could not read file";
+    }
+    return std::nullopt;
+}
+
+std::optional<std::string> write_file(const fs::path& path, std::string_view content) {
+    if (content.size() > static_cast<std::size_t>(std::numeric_limits<std::streamsize>::max())) {
+        return "file is too large to write";
+    }
+    std::ofstream stream(path, std::ios::binary | std::ios::trunc);
+    if (!stream) {
+        return "could not open file for writing";
+    }
+    stream.write(content.data(), static_cast<std::streamsize>(content.size()));
+    stream.close();
+    if (!stream) {
+        return "could not write file";
+    }
+    return std::nullopt;
 }
 
 } // namespace blitz_md

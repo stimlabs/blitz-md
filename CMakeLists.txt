@@ -7,6 +7,7 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 
 add_library(blitz-md-document STATIC
     src/document_equivalence.cpp
+    src/format.cpp
     src/matching/blocks.cpp
     src/matching/inline.cpp
     src/formatting/blocks.cpp
@@ -20,7 +21,7 @@ add_library(blitz-md-cli STATIC src/cli.cpp)
 target_link_libraries(blitz-md-cli PUBLIC blitz-md-files)
 
 add_executable(blitz-md src/main.cpp)
-target_link_libraries(blitz-md PRIVATE blitz-md-cli)
+target_link_libraries(blitz-md PRIVATE blitz-md-cli blitz-md-document)
 
 include(CTest)
 if(BUILD_TESTING)
@@ -35,6 +36,12 @@ if(BUILD_TESTING)
     target_compile_definitions(blitz-md-tests PRIVATE
         BLITZ_MD_CORPUS_PATH="${corpus_path}")
     add_test(NAME blitz-md-tests COMMAND blitz-md-tests)
+
+    add_test(NAME blitz-md-executable
+        COMMAND "${CMAKE_COMMAND}"
+            "-Dexecutable=$<TARGET_FILE:blitz-md>"
+            "-Dfixture_dir=${CMAKE_CURRENT_BINARY_DIR}/executable-fixture"
+            -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/check_executable.cmake")
 
     add_executable(blitz-md-runner-fixture tests/test_runner.cpp "${runner_fixture}")
     add_test(NAME blitz-md-runner-integration

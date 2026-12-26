@@ -2,6 +2,7 @@
 
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 namespace blitz_md {
@@ -35,6 +36,9 @@ public:
     }
 
     void pop_prefix() { prefixes_.pop_back(); }
+
+    // True once further bytes no longer matter, so formatting can end early.
+    virtual bool stopped() const { return false; }
 
 protected:
     virtual void write_bytes(std::string_view bytes) = 0;
@@ -83,6 +87,32 @@ protected:
 
 private:
     std::string bytes_;
+};
+
+// Compares the bytes with the expected ones as they are written, without storing
+// them, and stops at the first mismatch.
+class CompareOutput final : public ByteOutput {
+public:
+    // The expected bytes must outlive this object.
+    explicit CompareOutput(std::string_view expected) : remaining_(expected) {}
+
+    bool stopped() const override { return mismatch_; }
+
+    // True if exactly the expected bytes were written. Call it after formatting ends.
+    bool matches() const { return !mismatch_ && remaining_.empty(); }
+
+protected:
+    void write_bytes(std::string_view bytes) override {
+        if (mismatch_ || !remaining_.starts_with(bytes)) {
+            mismatch_ = true;
+            return;
+        }
+        remaining_.remove_prefix(bytes.size());
+    }
+
+private:
+    std::string_view remaining_;
+    bool mismatch_ = false;
 };
 
 } // namespace blitz_md

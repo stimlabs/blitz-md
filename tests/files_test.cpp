@@ -1,21 +1,23 @@
 #include "cli.hpp"
 #include "files.hpp"
+#include "format.hpp"
 #include "test_runner.hpp"
 
 #include <chrono>
 #include <fstream>
+#include <functional>
 #include <initializer_list>
 #include <iterator>
 #include <sstream>
 #include <streambuf>
 #include <system_error>
+#include <utility>
 #include <vector>
 
 namespace {
 
 namespace fs = std::filesystem;
 using blitz_md::discover_markdown_files;
-using blitz_md::process_files;
 using blitz_md::test::require;
 
 class TempDirectory {
@@ -49,6 +51,12 @@ void put_file(const fs::path& path, std::string_view bytes = "original") {
     stream.write(bytes.data(), static_cast<std::streamsize>(bytes.size()));
     stream.close();
     require(static_cast<bool>(stream), "could not create test file");
+}
+
+std::string read_bytes(const fs::path& path) {
+    std::ifstream stream(path, std::ios::binary);
+    require(static_cast<bool>(stream), "could not open test file");
+    return {std::istreambuf_iterator<char>{stream}, std::istreambuf_iterator<char>{}};
 }
 
 } // namespace
@@ -145,30 +153,26 @@ BLITZ_MD_TEST(missing_argument_prevents_all_processing) {
             "the missing argument should be reported");
 }
 
-BLITZ_MD_TEST(read_errors_are_reported_and_processing_continues) {
+BLITZ_MD_TEST(files_are_read_and_written_byte_for_byte) {
     const TempDirectory temp;
-    const auto removed = temp.path / "a.md";
-    const auto nul = temp.path / "b.md";
-    const auto valid = temp.path / "c.md";
-    put_file(removed);
-    put_file(nul, std::string_view{"a\0b", 3});
-    put_file(valid, "line\r\n");
-    const fs::path arguments[]{temp.path};
-    const auto discovery = discover_markdown_files(arguments);
-    require(discovery.errors.empty(), "discovery should succeed");
-    fs::remove(removed);
+    const auto file = temp.path / "note.md";
+    constexpr std::string_view bytes{"a\r\n\0b\n", 6};
 
-    std::vector<fs::path> processed;
-    const auto result = process_files(discovery.paths, [&](const auto& path, auto content) {
-        processed.push_back(path);
-        require(content == "line\r\n", "reads should preserve original bytes");
-        return std::string(content);
-    });
-    require(processed == std::vector{valid}, "processing should reach the readable file");
-    require(result.written.empty(), "identical replacement bytes should not trigger a write");
-    require(result.errors.size() == 2 && result.errors[0].path == removed &&
-                result.errors[1].path == nul,
-            "both invalid files should be reported");
+    require(!blitz_md::write_file(file, bytes), "writing should succeed");
+    require(read_bytes(file) == bytes, "writes should preserve all bytes");
+
+    std::string content = "previous";
+    require(!blitz_md::read_file(file, content), "reading should succeed");
+    require(content == bytes, "reads should replace the content with the exact bytes");
+}
+
+BLITZ_MD_TEST(files_that_cannot_be_opened_are_errors) {
+    const TempDirectory temp;
+    std::string content;
+    require(blitz_md::read_file(temp.path / "missing.md", content) == "could not open file for reading",
+            "reading a missing file should fail");
+    require(blitz_md::write_file(temp.path, "a") == "could not open file for writing",
+            "writing to a directory should fail");
 }
 
 BLITZ_MD_TEST(writing_through_a_symlink_preserves_the_link) {
@@ -177,35 +181,10 @@ BLITZ_MD_TEST(writing_through_a_symlink_preserves_the_link) {
     const auto alias = temp.path / "alias.md";
     put_file(target);
     fs::create_symlink(target, alias);
-    const fs::path paths[]{alias};
 
-    const auto result = process_files(paths, [](const auto&, auto) { return std::string("new\n"); });
-    require(result.errors.empty() && result.written == std::vector{alias}, "the alias should be reported");
+    require(!blitz_md::write_file(alias, "new\n"), "writing should succeed");
     require(fs::is_symlink(alias), "the symlink should remain in place");
-    std::ifstream stream(target, std::ios::binary);
-    const std::string bytes{std::istreambuf_iterator<char>{stream}, std::istreambuf_iterator<char>{}};
-    require(bytes == "new\n", "the target should contain exactly the replacement bytes");
-}
-
-BLITZ_MD_TEST(write_errors_are_reported_and_processing_continues) {
-    const TempDirectory temp;
-    const auto blocked = temp.path / "blocked.md";
-    const auto valid = temp.path / "valid.md";
-    put_file(blocked);
-    put_file(valid);
-    const fs::path paths[]{blocked, valid};
-
-    const auto result = process_files(paths, [&](const auto& path, auto) {
-        if (path == blocked) {
-            fs::remove(path);
-            fs::create_directory(path);
-        }
-        return std::string{};
-    });
-    require(result.errors.size() == 1 && result.errors.front().path == blocked,
-            "the write failure should be reported");
-    require(result.written == std::vector{valid} && fs::file_size(valid) == 0,
-            "processing should continue and support writing empty content");
+    require(read_bytes(target) == "new\n", "the target should contain exactly the written bytes");
 }
 
 namespace {
@@ -224,12 +203,32 @@ struct CliResult {
     std::string errors;
 };
 
-CliResult invoke_cli(std::initializer_list<const char*> arguments,
-                     const blitz_md::Formatter& format = format_stub) {
+using FormatStub = std::function<std::string(std::string_view)>;
+
+// Adapts a stub that returns the formatted bytes to the formatter interface.
+blitz_md::Formatter stub_formatter(FormatStub stub) {
+    return [stub = std::move(stub)](std::string_view input, blitz_md::ByteOutput& output) {
+        output.write(stub(input));
+        return std::optional<std::string>{};
+    };
+}
+
+CliResult invoke_formatter(std::initializer_list<const char*> arguments,
+                           const blitz_md::Formatter& format) {
     std::ostringstream output;
     std::ostringstream errors;
     const auto code = blitz_md::run_cli({arguments.begin(), arguments.size()}, output, errors, format);
     return {code, output.str(), errors.str()};
+}
+
+CliResult invoke_cli(std::initializer_list<const char*> arguments,
+                     const FormatStub& format = format_stub) {
+    return invoke_formatter(arguments, stub_formatter(format));
+}
+
+// Runs the CLI with the formatter that the executable uses.
+CliResult invoke_blitz_md(std::initializer_list<const char*> arguments) {
+    return invoke_formatter(arguments, blitz_md::format_markdown);
 }
 
 class WorkingDirectory {
@@ -309,7 +308,7 @@ BLITZ_MD_TEST(cli_reports_stdout_failures_in_both_modes) {
         std::ostream output(&buffer);
         std::ostringstream errors;
 
-        const auto code = blitz_md::run_cli(arguments, output, errors, format_stub);
+        const auto code = blitz_md::run_cli(arguments, output, errors, stub_formatter(format_stub));
         require(buffer.str() == "note.md\n", "the report should reach the buffer before flushing");
         require(code == 1 && errors.str() == "blitz-md: could not write to stdout\n",
                 "a stdout flush failure should be reported and return exit code 1");
@@ -411,4 +410,82 @@ BLITZ_MD_TEST(cli_scans_the_current_directory_when_no_path_is_given) {
     const auto expected = (fs::path(".") / "nested" / "note.md").string() + "\n";
     require(check.code == 2 && check.output == expected && check.errors.empty(),
             "the current directory should be scanned recursively by default");
+}
+
+BLITZ_MD_TEST(cli_formats_explicit_files_directories_and_the_working_directory) {
+    constexpr std::string_view source = "Title\n===\n* _a_\n* b\n";
+    constexpr std::string_view formatted = "# Title\n\n- *a*\n- b\n";
+    const auto scanned = (fs::path(".") / "docs" / "nested" / "note.md").string();
+    const auto direct = (fs::path("docs") / "nested" / "note.md").string();
+    // An empty path stands for passing no path.
+    const std::pair<std::string, std::string> cases[]{{direct, direct}, {"docs", direct}, {"", scanned}};
+
+    for (const auto& [argument, reported] : cases) {
+        const TempDirectory temp;
+        const WorkingDirectory cwd(temp.path);
+        put_file(temp.path / direct, source);
+        const auto invoke = [&](const char* mode) {
+            return argument.empty() ? invoke_blitz_md({mode}) : invoke_blitz_md({mode, argument.c_str()});
+        };
+
+        const auto pending = invoke("--check");
+        require(pending.code == 2 && pending.output == reported + "\n" && pending.errors.empty(),
+                "check should report the unformatted file");
+        require(read_bytes(direct) == source, "check should leave the file unchanged");
+
+        const auto write = invoke("--write");
+        require(write.code == 0 && write.output == reported + "\n" && write.errors.empty(),
+                "write should report the rewritten file");
+        require(read_bytes(direct) == formatted, "write should save the formatted bytes");
+
+        for (const auto mode : {"--check", "--write"}) {
+            const auto clean = invoke(mode);
+            require(clean.code == 0 && clean.output.empty() && clean.errors.empty(),
+                    "the formatted file should be silent in both modes");
+        }
+    }
+}
+
+BLITZ_MD_TEST(cli_formatting_error_takes_precedence_over_pending_changes) {
+    const TempDirectory temp;
+    const WorkingDirectory cwd(temp.path);
+    constexpr std::string_view invalid{"* a\0b\n", 6};
+    put_file(temp.path / "a.md", "* a\n");
+    put_file(temp.path / "b.md", invalid);
+    put_file(temp.path / "c.md", "* c\n");
+
+    for (const auto mode : {"--check", "--write"}) {
+        const auto result = invoke_blitz_md({mode, "a.md", "b.md", "c.md"});
+        require(result.code == 1 && result.output == "a.md\nc.md\n",
+                "a formatting error should take precedence and other files should still be processed");
+        require(result.errors == "b.md: input contains a NUL byte\n",
+                "formatting errors should include the path and message");
+        require(read_bytes("b.md") == invalid, "a file with an error should stay unchanged");
+    }
+    require(read_bytes("a.md") == "- a\n" && read_bytes("c.md") == "- c\n",
+            "write should format the files around the one with an error");
+}
+
+// These sources differ from their formatted bytes only at the start or end.
+BLITZ_MD_TEST(cli_formats_the_start_and_end_of_files) {
+    const TempDirectory temp;
+    const WorkingDirectory cwd(temp.path);
+    const std::pair<std::string_view, std::string_view> cases[]{
+        {"\xEF\xBB\xBF# a\n", "# a\n"},
+        {"\n# a\n", "# a\n"},
+        {"# a\n\n\n", "# a\n"},
+        {"# a", "# a\n"},
+        {" \n\t\n", ""},
+    };
+    for (const auto& [source, formatted] : cases) {
+        put_file(temp.path / "note.md", source);
+        require(invoke_blitz_md({"--check", "note.md"}).code == 2, "the file should need formatting");
+        require(invoke_blitz_md({"--write", "note.md"}).code == 0, "write should succeed");
+        require(read_bytes("note.md") == formatted, "write should save the formatted bytes");
+        require(invoke_blitz_md({"--check", "note.md"}).code == 0, "the file should be formatted");
+    }
+
+    put_file(temp.path / "note.md", "");
+    const auto empty = invoke_blitz_md({"--check", "note.md"});
+    require(empty.code == 0 && empty.output.empty(), "an empty file should be formatted");
 }

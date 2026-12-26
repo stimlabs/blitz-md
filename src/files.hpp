@@ -1,7 +1,6 @@
 #pragma once
 
 #include <filesystem>
-#include <functional>
 #include <optional>
 #include <span>
 #include <string>
@@ -24,17 +23,12 @@ struct FileDiscovery {
 // An empty argument list scans the current directory.
 FileDiscovery discover_markdown_files(std::span<const std::filesystem::path> arguments);
 
-struct FileProcessing {
-    std::vector<std::filesystem::path> written;
-    std::vector<FileError> errors;
-};
+// Replaces content with the file's exact bytes. Returns an error message on failure.
+std::optional<std::string> read_file(const std::filesystem::path& path, std::string& content);
 
-// The callback receives each readable document in order. Return replacement bytes
-// to request a write, or std::nullopt to leave the file unchanged.
-using FileProcessor = std::function<std::optional<std::string>(
-    const std::filesystem::path&, std::string_view)>;
-
-FileProcessing process_files(std::span<const std::filesystem::path> paths,
-                             const FileProcessor& process);
+// Replaces the file's bytes, writing to a symlink's target. Returns an error
+// message on failure.
+std::optional<std::string> write_file(const std::filesystem::path& path,
+                                      std::string_view content);
 
 } // namespace blitz_md
