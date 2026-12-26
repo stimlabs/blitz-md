@@ -430,7 +430,8 @@ BLITZ_MD_TEST(blocks_nested_blockquotes_and_lists) {
         "1. A paragraph with two lines.\n\n       indented code\n\n   > A block quote.\n", "L");
     check_example(292, "> 1. > Blockquote continued here.\n", "Q");
     check_example(293, "> 1. > Blockquote continued here.\n", "Q");
-    check_unchanged_examples({294, 298, 299}, "L");
+    check_unchanged_examples({294, 298}, "L");
+    check_example(299, "1. -\n     2. foo\n", "L");
     check_example(320, "- a\n  > b\n- c\n", "L");
     check_unchanged_examples({321}, "L");
     check_unchanged_examples({256}, "L");
@@ -529,6 +530,8 @@ BLITZ_MD_TEST(blocks_blocks_indented_after_a_list_stay_outside_it) {
     check_document("-   a\n\n  [b]: /u\n", "- a\n\n<!-- -->\n\n  [b]: /u\n", "LR");
     check_document("1.   a\n\n    code\n", "1. a\n\n<!-- -->\n\n    code\n", "LC");
     check_document("-    a\n\n\tcode\n", "- a\n\n<!-- -->\n\n    code\n", "LC");
+    // The literal's own leading space carries the code up to the item's text.
+    check_document("100.    a\n\n     code\n", "100. a\n\n<!-- -->\n\n     code\n", "LC");
 }
 
 // Blocks indented less than the last item's text can't join it, so they get
@@ -540,6 +543,7 @@ BLITZ_MD_TEST(blocks_blocks_indented_less_than_the_last_item_need_no_separator) 
     check_document("100. a\n\n    code\n", "100. a\n\n    code\n", "LC");
     check_document("1. a\n100. b\n\n    code\n", "1. a\n2. b\n\n<!-- -->\n\n    code\n", "LC");
     check_document("99. a\n99.  b\n\n    code\n", "99. a\n100. b\n\n    code\n", "LC");
+    check_document("99999. a\n\n      code\n", "99999. a\n\n      code\n", "LC");
 }
 
 BLITZ_MD_TEST(blocks_ordered_markers_count_up_from_the_start) {
@@ -547,6 +551,23 @@ BLITZ_MD_TEST(blocks_ordered_markers_count_up_from_the_start) {
     check_document("9. a\n9. b\n\n       code\n", "9. a\n\n10. b\n\n        code\n", "L");
     check_document("9. a\n9.     code\n", "9. a\n10.     code\n", "L");
     check_document("9. a\n9. b\n\n   c\n", "9. a\n\n10. b\n\n    c\n", "L");
+}
+
+// A tenth digit would no longer be a list marker, so counting stops at nine.
+BLITZ_MD_TEST(blocks_ordered_markers_stop_counting_at_nine_digits) {
+    check_document("999999999. a\n1. b\n", "999999999. a\n999999999. b\n", "L");
+    check_document("999999998. a\n1. b\n1. c\n",
+                   "999999998. a\n999999999. b\n999999999. c\n", "L");
+}
+
+// Three markers on one line, as in "- - -", would read as a thematic break.
+BLITZ_MD_TEST(blocks_lines_hold_at_most_two_list_markers) {
+    check_document("- + *\n", "- -\n    -\n", "L");
+    check_document("- + * -\n", "- -\n    - -\n", "L");
+    check_document("- - - a\n", "- -\n    - a\n", "L");
+    check_document("1. - 2. a\n", "1. -\n     2. a\n", "L");
+    check_document("> - + *\n", "> - -\n>     -\n", "Q");
+    check_document("- > - + *\n", "- > - -\n  >     -\n", "L");
 }
 
 BLITZ_MD_TEST(blocks_fences_closed_by_their_container) {
