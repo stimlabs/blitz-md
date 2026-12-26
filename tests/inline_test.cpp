@@ -16,6 +16,10 @@ using namespace blitz_md;
 using blitz_md::test::corpus;
 using blitz_md::test::require;
 
+// One letter per Inline alternative, in variant order.
+constexpr char node_kinds[] = {'T', 'E', 'S', 'C', 's', 'h', 'L', 'I', 'V'};
+static_assert(sizeof(node_kinds) == std::variant_size_v<Inline>);
+
 std::string format(std::span<const Inline> nodes, const LinkReferenceLabels& references = {}) {
     BufferOutput output;
     format_inline(nodes, output, references);
@@ -30,8 +34,6 @@ void check_inline_with(std::string_view source, std::string_view expected, std::
     const Block before = Paragraph{children};
     input.blocks = std::span(&before, 1);
 
-    constexpr char node_kinds[] = {'T', 'E', 'S', 'C', 's', 'h', 'L', 'I', 'V'};
-    static_assert(sizeof(node_kinds) == std::variant_size_v<Inline>);
     std::string matched;
     for (const auto& node : children) {
         matched += node_kinds[node.index()];
@@ -91,8 +93,6 @@ void require_source_nesting(std::string_view source, std::size_t depth) {
 // Describes the inline tree, nesting the children of emphasis and the labels
 // of links and images in brackets, such as "TE[TS[T]]".
 std::string inline_structure(std::span<const Inline> nodes) {
-    constexpr char node_kinds[] = {'T', 'E', 'S', 'C', 's', 'h', 'L', 'I', 'V'};
-    static_assert(sizeof(node_kinds) == std::variant_size_v<Inline>);
     std::string result;
     for (const auto& node : nodes) {
         result += node_kinds[node.index()];
@@ -617,8 +617,10 @@ BLITZ_MD_TEST(inline_emphasis_nests_inside_other_emphasis) {
     check_inline(example(393), example(393), "E");
     require_structure(example(399), "E[TS[T]T]");
     check_inline(example(399), "*(**foo**)*", "E");
+    require_structure(example(394), "S[TE[T]TsE[T]T]");
     check_inline(example(394),
         "**Gomphocarpus (*Gomphocarpus physocarpus*, syn. *Asclepias physocarpa*)**", "S");
+    require_structure(example(395), "S[TE[T]T]");
     check_inline(example(395), example(395), "S");
     require_structure(example(410), "E[TS[T]T]");
     check_inline(example(410), example(410), "E");
@@ -654,9 +656,10 @@ BLITZ_MD_TEST(inline_emphasis_merges_bold_directly_inside_bold) {
 }
 
 BLITZ_MD_TEST(inline_emphasis_around_links_keeps_link_labels) {
-    for (const int number : {404, 422}) {
-        check_links(example(number), example(number), number == 404 ? "E" : "S");
-    }
+    require_structure(example(404), "E[TL[T]]");
+    check_links(example(404), example(404), "E");
+    require_structure(example(422), "S[TL[T]]");
+    check_links(example(422), example(422), "S");
     require_structure(example(419), "E[TL[E[T]]]");
     check_links(example(419), example(419), "E");
     require_structure(example(433), "S[TL[E[T]]]");
