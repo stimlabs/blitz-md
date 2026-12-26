@@ -39,7 +39,7 @@ void format_heading(const Heading& heading, ByteOutput& output,
     output.write(hashes.substr(0, heading.level));
     if (!heading.children.empty()) {
         output.write(" ");
-        format_inline(heading.children, output, references);
+        format_inline_on_one_line(heading.children, output, references);
     }
     output.write("\n");
 }

@@ -103,6 +103,33 @@ Difference compare_lines(std::span<const std::string_view> input,
         });
 }
 
+// Joins lines with each line ending as a space, as a heading's formatted form has them.
+std::string join_on_one_line(std::span<const std::string_view> lines) {
+    std::string result;
+    for (const auto line : lines) {
+        const auto content = line.substr(0, line.find_first_of("\r\n"));
+        result += content;
+        if (content.size() < line.size()) {
+            result += ' ';
+        }
+    }
+    return result;
+}
+
+// In a heading, line breaks inside a node count as spaces, because headings
+// are written on one line.
+Difference compare_node_lines(std::span<const std::string_view> input,
+                              std::span<const std::string_view> output, const std::string& path,
+                              bool single_line) {
+    if (single_line) {
+        if (join_on_one_line(input) != join_on_one_line(output)) {
+            return path;
+        }
+        return std::nullopt;
+    }
+    return compare_lines(input, output, path);
+}
+
 using detail::InlinePart;
 
 struct TextRun {
@@ -111,8 +138,9 @@ struct TextRun {
     std::size_t next = 0;
 };
 
+// On a single line, hard breaks compare like soft breaks, as spaces.
 TextRun read_text(const std::vector<InlinePart>& parts, std::size_t start, bool after_hard_break,
-                  bool trim_trailing) {
+                  bool trim_trailing, bool single_line) {
     TextRun run;
     run.next = start;
     bool strip_leading = after_hard_break;
@@ -129,7 +157,8 @@ TextRun read_text(const std::vector<InlinePart>& parts, std::size_t start, bool 
             }
             run.bytes += source;
             run.origins.resize(run.bytes.size(), run.next);
-        } else if (std::holds_alternative<SoftBreak>(node)) {
+        } else if (std::holds_alternative<SoftBreak>(node) ||
+                   (single_line && std::holds_alternative<HardBreak>(node))) {
             const auto tail = std::string_view(run.bytes).substr(soft_break_end);
             run.bytes.resize(soft_break_end + trim_end(tail).size());
             run.origins.resize(run.bytes.size());
@@ -163,15 +192,15 @@ char next_text_byte(std::string_view& source) {
 }
 
 Difference compare_inlines(std::span<const Inline> input, std::span<const Inline> output,
-                           const std::string& path, bool trim_trailing = false);
+                           const std::string& path, bool single_line, bool trim_trailing = false);
 
 Difference compare_parts(const std::vector<InlinePart>& left, const std::vector<InlinePart>& right,
-                         bool trim_trailing = false) {
+                         bool single_line, bool trim_trailing = false) {
     std::size_t i = 0, j = 0;
     bool after_hard_break = false;
     while (i < left.size() || j < right.size()) {
-        const auto a = read_text(left, i, after_hard_break, trim_trailing);
-        const auto b = read_text(right, j, after_hard_break, trim_trailing);
+        const auto a = read_text(left, i, after_hard_break, trim_trailing, single_line);
+        const auto b = read_text(right, j, after_hard_break, trim_trailing, single_line);
         std::string_view a_bytes = a.bytes, b_bytes = b.bytes;
         bool a_escaped = false, b_escaped = false;
         while (!a_bytes.empty() && !b_bytes.empty()) {
@@ -211,7 +240,7 @@ Difference compare_parts(const std::vector<InlinePart>& left, const std::vector<
             return location;
         }
         if (left[i].styles) {
-            if (auto difference = compare_parts(left[i].children, right[j].children)) {
+            if (auto difference = compare_parts(left[i].children, right[j].children, single_line)) {
                 return difference;
             }
             ++i;
@@ -226,14 +255,17 @@ Difference compare_parts(const std::vector<InlinePart>& left, const std::vector<
             using T = std::decay_t<decltype(node)>;
             const auto& other = std::get<T>(rhs);
             if constexpr (std::is_same_v<T, CodeSpan>) {
-                return compare_lines(node.literal, other.literal, location + ".literal");
+                return compare_node_lines(node.literal, other.literal, location + ".literal",
+                                          single_line);
             } else if constexpr (std::is_same_v<T, Link> || std::is_same_v<T, Image>) {
-                if (auto mismatch = compare_inlines(node.label, other.label, location + ".label")) {
+                if (auto mismatch = compare_inlines(node.label, other.label, location + ".label",
+                                                    single_line)) {
                     return mismatch;
                 }
-                return compare_lines(node.target, other.target, location + ".target");
+                return compare_node_lines(node.target, other.target, location + ".target",
+                                          single_line);
             } else if constexpr (std::is_same_v<T, VerbatimInline>) {
-                return compare_lines(node.source, other.source, location);
+                return compare_node_lines(node.source, other.source, location, single_line);
             }
             return std::nullopt;
         }, lhs);
@@ -248,9 +280,9 @@ Difference compare_parts(const std::vector<InlinePart>& left, const std::vector<
 }
 
 Difference compare_inlines(std::span<const Inline> input, std::span<const Inline> output,
-                           const std::string& path, bool trim_trailing) {
+                           const std::string& path, bool single_line, bool trim_trailing) {
     return compare_parts(detail::collect_inlines(input, path),
-                         detail::collect_inlines(output, path), trim_trailing);
+                         detail::collect_inlines(output, path), single_line, trim_trailing);
 }
 
 std::string row_source(std::string_view source) {
@@ -270,7 +302,7 @@ Difference compare_row(const TableRow& input, const TableRow& output, const std:
             const bool row_end = &a == &input.cells.back() && &b == &output.cells.back() &&
                 input.after.find_first_not_of(" \t\r\n") == std::string_view::npos &&
                 output.after.find_first_not_of(" \t\r\n") == std::string_view::npos;
-            return compare_inlines(a.children, b.children, location, row_end);
+            return compare_inlines(a.children, b.children, location, false, row_end);
         });
     if (difference) {
         return difference;
@@ -335,7 +367,8 @@ Difference compare_block(const Block& input, const Block& output, const std::str
                     return path + ".level";
                 }
             }
-            return compare_inlines(node.children, other.children, path, true);
+            return compare_inlines(node.children, other.children, path,
+                                   std::is_same_v<T, Heading>, true);
         } else if constexpr (std::is_same_v<T, Blockquote>) {
             return compare_blocks(node.children, other.children, path);
         } else if constexpr (std::is_same_v<T, List>) {

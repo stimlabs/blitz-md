@@ -167,6 +167,28 @@ BLITZ_MD_TEST(blocks_setext_headings_become_atx_headings) {
     check_example(106, "Foo bar \\--- baz\n", "P");
 }
 
+BLITZ_MD_TEST(blocks_headings_write_line_breaks_as_spaces) {
+    check_document("Title\\\nSubtitle\n===\n", "# Title Subtitle\n", "H");
+    check_document("Title  \nSubtitle\n---\n", "## Title Subtitle\n", "H");
+    check_document("Title\\\n   Subtitle\n---\n", "## Title Subtitle\n", "H");
+    check_document("Title\\\n    Subtitle\n===\n", "# Title Subtitle\n", "H");
+    check_document("Title\\  \nSubtitle\n===\n", "# Title\\ Subtitle\n", "H");
+    check_document("Title\\\r\nSubtitle\r\n===\r\n", "# Title Subtitle\n", "H");
+    check_document("> - Title\\\n>   Subtitle\n>   ---\n", "> - ## Title Subtitle\n", "Q");
+
+    check_document("Use `a\nb` now\n===\n", "# Use `a b` now\n", "H");
+    check_document("Use `a\n  b` now\n===\n", "# Use `a   b` now\n", "H");
+    check_document("[link](/url\n\"title\")\n===\n", "# [link](/url \"title\")\n", "H");
+    check_document("![image](/url\n  'title')\n---\n", "## ![image](/url   'title')\n", "H");
+    check_document("Tag <span\nclass=\"x\">\n===\n", "# Tag <span class=\"x\">\n", "H");
+
+    check_document("*a\\\nb* **c  \nd**\n===\n", "# *a b* **c d**\n", "H");
+    check_document("[a\\\nb](/url) ![c  \nd](/img)\n===\n", "# [a b](/url) ![c d](/img)\n", "H");
+    check_document("[a  \nb]\n===\n\n[a b]: /url\n", "# [a b]\n\n[a b]: /url\n", "HR");
+
+    check_document("Title\\\nSubtitle\n", "Title\\\nSubtitle\n", "P");
+}
+
 BLITZ_MD_TEST(blocks_front_matter_takes_precedence_over_breaks_and_headings) {
     check_example(96, "---\nFoo\n---\n\n## Bar\n\nBaz\n", "FHP");
     check_unchanged_examples({98}, "F");
