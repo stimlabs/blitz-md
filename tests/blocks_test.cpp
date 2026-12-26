@@ -828,3 +828,121 @@ BLITZ_MD_TEST(blocks_tables_inside_lists_and_blockquotes) {
     // A blank line between the table and the next block makes the list loose.
     check_document("- | a |\n  | - |\n\n  b\n- c\n", "- | a |\n  | - |\n\n  b\n\n- c\n", "L");
 }
+
+BLITZ_MD_TEST(blocks_escapes_and_entities_stay_literal_in_code_and_definitions) {
+    check_unchanged_examples({18, 36, 110}, "C");
+    check_unchanged_examples({19, 24, 34}, "C");
+    check_unchanged_examples({23, 33}, "PR");
+    check_unchanged_examples({31}, "M");
+    check_example(38, "&#42; foo\n\n- foo\n", "PL");
+}
+
+BLITZ_MD_TEST(blocks_thematic_breaks_end_or_fill_list_items) {
+    check_example(57, "- foo\n\n***\n\n- bar\n", "LTL");
+    check_example(60, "- Foo\n\n***\n\n- Bar\n", "LTL");
+    check_example(61, "- Foo\n- ***\n", "L");
+}
+
+BLITZ_MD_TEST(blocks_setext_underlines_do_not_continue_containers) {
+    check_example(92, "> Foo\n\n***\n", "QT");
+    check_example(93, "> foo bar ===\n", "Q");
+    check_example(94, "- Foo\n\n***\n", "LT");
+    check_example(99, "- foo\n\n***\n", "LT");
+    check_example(101, "> foo\n\n***\n", "QT");
+}
+
+BLITZ_MD_TEST(blocks_list_content_is_not_indented_code) {
+    check_example(108, "- foo\n\n  bar\n", "L");
+    check_example(109, "1. foo\n\n   - bar\n", "L");
+}
+
+BLITZ_MD_TEST(blocks_html_blocks_end_with_their_container) {
+    check_unchanged_examples({174}, "QP");
+    check_unchanged_examples({175}, "L");
+}
+
+BLITZ_MD_TEST(blocks_definitions_between_blocks_without_blank_lines) {
+    check_example(214, "# [Foo]\n\n[foo]: /url\n\n> bar\n", "HRQ");
+}
+
+BLITZ_MD_TEST(blocks_paragraphs_of_inline_examples) {
+    check_unchanged_examples({354}, "PPP");
+    check_unchanged_examples({626}, "PP");
+}
+
+BLITZ_MD_TEST(blocks_backslash_and_spaces_at_the_end_of_a_heading) {
+    check_example(646, "### foo\\\n", "H");
+    check_example(647, "### foo\n", "H");
+}
+
+BLITZ_MD_TEST(blocks_link_titles_spanning_lines_inside_containers) {
+    check_document("> [a](/u\n> \"t\n>   u\") b\n", "> [a](/u\n> \"t\n>   u\") b\n", "Q");
+    check_document("> [a](/u\n\"t\n  u\") b\n", "> [a](/u\n> \"t\n>   u\") b\n", "Q");
+    check_document("- [a](/u\n  \"t\n    u\") b\n", "- [a](/u\n  \"t\n    u\") b\n", "L");
+    check_document("1.  [a](/u\n    \"t\n      u\")\n", "1. [a](/u\n   \"t\n     u\")\n", "L");
+}
+
+BLITZ_MD_TEST(blocks_inline_html_spanning_lines_inside_containers) {
+    check_document("- x <span\n    class=\"y\"> z\n", "- x <span\n    class=\"y\"> z\n", "L");
+    check_document("1.  x <span\n      class=\"y\"> z\n", "1. x <span\n     class=\"y\"> z\n", "L");
+    check_document("> x <span\n>   class=\"y\"> z\n", "> x <span\n>   class=\"y\"> z\n", "Q");
+    check_document("> x <span\nclass=\"y\"> z\n", "> x <span\n> class=\"y\"> z\n", "Q");
+}
+
+BLITZ_MD_TEST(blocks_hard_breaks_inside_emphasis_inside_containers) {
+    check_document("> *foo  \n> bar*\n", "> *foo\\\n> bar*\n", "Q");
+    check_document("> **foo\\\n> bar**\n", "> **foo\\\n> bar**\n", "Q");
+    check_document("- *foo  \n  bar*\n", "- *foo\\\n  bar*\n", "L");
+    check_document("1. _foo\\\n   bar_\n", "1. *foo\\\n   bar*\n", "L");
+
+    Document document{"> *foo  \n> bar*\n"};
+    match(document);
+    const auto& quote = std::get<Blockquote>(document.blocks.front());
+    const auto& paragraph = std::get<Paragraph>(quote.children.front());
+    const auto* emphasis =
+        paragraph.children.size() == 1 ? std::get_if<Emphasis>(&paragraph.children.front()) : nullptr;
+    require(emphasis && emphasis->children.size() == 3 &&
+            std::holds_alternative<HardBreak>(emphasis->children[1]),
+            "expected the hard break inside the emphasis");
+}
+
+BLITZ_MD_TEST(blocks_hard_breaks_in_lists_and_blockquotes_nested_in_each_other) {
+    check_document("- > foo  \n  > bar\n", "- > foo\\\n  > bar\n", "L");
+    check_document("- > foo\\\n  > bar\n", "- > foo\\\n  > bar\n", "L");
+    check_document("> - foo  \n>   bar\n", "> - foo\\\n>   bar\n", "Q");
+    check_document("> 1. foo\\\n>    bar\n", "> 1. foo\\\n>    bar\n", "Q");
+}
+
+BLITZ_MD_TEST(blocks_crlf_line_endings_inside_containers_and_tables) {
+    check_document("> a\r\n> b  \r\n> c\r\n", "> a b\\\n> c\n", "Q");
+    check_document("> a\r\n>\r\n> b\r\n", "> a\n>\n> b\n", "Q");
+    check_document("- a\r\n  b  \r\n  c\r\n- d\r\n", "- a b\\\n  c\n- d\n", "L");
+    check_document("1. a\r\n\r\n   b\r\n", "1. a\n\n   b\n", "L");
+    check_document("| a | b |\r\n| - | - |\r\n| _c_ | d |\r\n",
+                   "| a | b |\n| - | - |\n| *c* | d |\n", "X");
+    check_document("> | a |\r\n> | - |\r\n> | b |\r\n", "> | a |\n> | - |\n> | b |\n", "Q");
+    check_document("- | a |\r\n  | - |\r\n", "- | a |\n  | - |\n", "L");
+}
+
+BLITZ_MD_TEST(blocks_code_with_blank_lines_inside_blockquotes) {
+    check_document("> ```\n> a\n>\n> b\n> ```\n", "> ```\n> a\n>\n> b\n> ```\n", "Q");
+    check_document("> ~~~\n> a\n>\n>\n> b\n> ~~~\n", "> ~~~\n> a\n>\n>\n> b\n> ~~~\n", "Q");
+    check_document(">     a\n>\n>     b\n", ">     a\n>\n>     b\n", "Q");
+    check_document(">     a\n>\n>\n>     b\n", ">     a\n>\n>\n>     b\n", "Q");
+}
+
+BLITZ_MD_TEST(blocks_ordered_markers_widen_inside_blockquotes) {
+    check_document("> 9. a\n> 9. b\n>\n>    c\n", "> 9. a\n>\n> 10. b\n>\n>     c\n", "Q");
+    check_document("> 9. a\n> 9. b\n", "> 9. a\n> 10. b\n", "Q");
+}
+
+BLITZ_MD_TEST(blocks_adjacent_lists_with_two_paragraph_items_stay_separate) {
+    check_document("- a\n\n  b\n+ c\n\n  d\n", "- a\n\n  b\n\n<!-- -->\n\n- c\n\n  d\n", "LL");
+    check_document("1. a\n\n   b\n1) c\n\n   d\n", "1. a\n\n   b\n\n<!-- -->\n\n1. c\n\n   d\n", "LL");
+}
+
+BLITZ_MD_TEST(blocks_table_cells_escape_and_merge_emphasis) {
+    check_document("| _a*_ | *c*_d_ |\n| - | - |\n", "| *a\\** | *cd* |\n| - | - |\n", "X");
+    check_document("| a | b |\n| - | - |\n| _a*_ | *c*_d_ |\n",
+                   "| a | b |\n| - | - |\n| *a\\** | *cd* |\n", "X");
+}
