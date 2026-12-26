@@ -78,6 +78,7 @@ struct InlineOutput {
 };
 
 void write_inlines(const std::vector<detail::InlinePart>& children, InlineOutput& output);
+bool needs_escape_after_hard_break(const InlineOutput& output, std::size_t from);
 
 std::string join_lines(std::span<const std::string_view> lines) {
     std::string result;
@@ -99,7 +100,9 @@ void write_link(std::string_view opening, std::span<const Inline> label,
     if (!reference_label.empty()) {
         const auto source = join_lines(reference_label);
         const auto formatted = std::string_view(output.bytes).substr(label_start);
-        if (normalize_link_label(formatted) != normalize_link_label(source)) {
+        // An escape added inside the label would also change the label.
+        if (normalize_link_label(formatted) != normalize_link_label(source) ||
+            needs_escape_after_hard_break(output, label_start)) {
             output.bytes.resize(label_start);
             output.stars.resize(label_start);
             std::erase_if(output.hard_break_line_starts,
@@ -336,9 +339,21 @@ std::size_t block_syntax_offset(std::string_view line, bool interrupts_paragraph
     return indent + digits;
 }
 
-void escape_line_start(InlineOutput& output, std::size_t start, bool interrupts_paragraph) {
+std::size_t line_start_escape_offset(const InlineOutput& output, std::size_t start,
+                                     bool interrupts_paragraph) {
     const auto line = std::string_view(output.bytes).substr(start);
-    const auto offset = block_syntax_offset(line.substr(0, line.find('\n')), interrupts_paragraph);
+    return block_syntax_offset(line.substr(0, line.find('\n')), interrupts_paragraph);
+}
+
+bool needs_escape_after_hard_break(const InlineOutput& output, std::size_t from) {
+    return std::ranges::any_of(output.hard_break_line_starts, [&](const std::size_t start) {
+        return start > from &&
+               line_start_escape_offset(output, start, true) != std::string_view::npos;
+    });
+}
+
+void escape_line_start(InlineOutput& output, std::size_t start, bool interrupts_paragraph) {
+    const auto offset = line_start_escape_offset(output, start, interrupts_paragraph);
     if (offset != std::string_view::npos) {
         output.escape(start + offset);
     }
