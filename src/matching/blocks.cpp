@@ -476,9 +476,71 @@ string_view definition_label(string_view source) {
     return end ? source.substr(1, *end - 2) : string_view{};
 }
 
+// A table cell's content and the table syntax and spacing before it.
+struct CellSource {
+    string_view before;
+    string_view content;
+};
+
+struct RowSource {
+    std::vector<CellSource> cells; // Empty if the line is not a table row.
+    string_view after;             // Source after the final cell's content.
+};
+
+bool escaped_at(string_view text, std::size_t pos) {
+    return pos > 0 && text[pos - 1] == '\\';
+}
+
+// Splits a table row, after its leading whitespace, into cells at the pipes
+// that no backslash escapes. A leading and a trailing pipe enclose the cells,
+// so a line of a single pipe has no cells.
+RowSource split_row(string_view line) {
+    const auto text = line.substr(std::min(line.size(), line.find_first_not_of(" \t")));
+    const auto body = trim(text); // Starts where text starts.
+    const std::size_t start = body.starts_with('|') ? 1 : 0;
+    if (body.size() == start) {
+        return {};
+    }
+    auto stop = body.size();
+    if (body.back() == '|' && !escaped_at(body, stop - 1)) {
+        --stop;
+    }
+    RowSource row;
+    std::size_t previous = 0; // End of the previous cell's content.
+    std::size_t cell_start = start;
+    for (std::size_t pos = start; pos <= stop; ++pos) {
+        if (pos < stop && (body[pos] != '|' || escaped_at(body, pos))) {
+            continue;
+        }
+        const auto cell = body.substr(cell_start, pos - cell_start);
+        const auto content = trim(cell);
+        // Spacing in an empty cell belongs before its position at the next pipe.
+        const auto content_start =
+            content.empty() ? pos : cell_start + cell.find_first_not_of(" \t");
+        row.cells.push_back({body.substr(previous, content_start - previous),
+                             body.substr(content_start, content.size())});
+        previous = content_start + content.size();
+        cell_start = pos + 1;
+    }
+    row.after = text.substr(previous);
+    return row;
+}
+
+// A delimiter row cell holds hyphens with an optional colon on either side.
+bool delimiter_cell(const CellSource& cell) {
+    auto content = cell.content;
+    if (content.starts_with(':')) {
+        content.remove_prefix(1);
+    }
+    if (content.ends_with(':')) {
+        content.remove_suffix(1);
+    }
+    return !content.empty() && content.find_first_not_of('-') == string_view::npos;
+}
+
 enum class Kind {
     document, blockquote, list, item, paragraph, heading, thematic_break,
-    fenced_code, indented_code, html, definition
+    fenced_code, indented_code, html, definition, table
 };
 
 // An open or closed block while lines are matched. Lines exclude container prefixes.
@@ -705,6 +767,9 @@ private:
         case Kind::html:
             return rest.empty() && node.html >= 6 ? Continuation::unmatched
                                                   : Continuation::matched;
+        case Kind::table:
+            return split_row(text).cells.empty() ? Continuation::unmatched
+                                                  : Continuation::matched;
         default:
             return Continuation::unmatched;
         }
@@ -785,8 +850,41 @@ private:
                 container = &start_item(*marker, cursor, indent);
                 continue;
             }
+            if (in_paragraph && start_table(*container, rest, cursor)) {
+                return false;
+            }
             return true;
         }
+        return true;
+    }
+
+    // A delimiter row with as many cells as the paragraph's last line turns that
+    // line into the table's header row. Earlier lines stay a paragraph.
+    bool start_table(Node& paragraph, string_view rest, Cursor cursor) {
+        const auto delimiter = split_row(rest);
+        if (delimiter.cells.empty() || !std::ranges::all_of(delimiter.cells, delimiter_cell)) {
+            return false;
+        }
+        const auto columns = [](string_view line) {
+            return split_row(without_ending(line)).cells.size();
+        };
+        // Link reference definitions can leave an open paragraph without lines.
+        if (paragraph.lines.empty() || columns(paragraph.lines.back()) != delimiter.cells.size()) {
+            return false;
+        }
+        extract_definitions(paragraph);
+        if (paragraph.lines.empty() || columns(paragraph.lines.back()) != delimiter.cells.size()) {
+            return false;
+        }
+        const auto header = paragraph.lines.back();
+        paragraph.lines.pop_back();
+        if (!paragraph.lines.empty()) {
+            paragraph.last_line = line_ - 2; // Paragraph lines are consecutive.
+        }
+        close(paragraph);
+        auto& table = add(Kind::table);
+        table.first_line = line_ - 1;
+        table.lines = {header, cursor.full};
         return true;
     }
 
@@ -838,6 +936,9 @@ private:
             break;
         case Kind::paragraph:
             add_line(container, spaced_indent(container, cursor));
+            break;
+        case Kind::table:
+            add_line(container, cursor);
             break;
         default:
             if (!blank_line) {
@@ -986,9 +1087,33 @@ private:
             return HtmlBlock{block_lines(node.lines, arena_)};
         case Kind::definition:
             return LinkReferenceDefinition{block_lines(node.lines, arena_)};
+        case Kind::table:
+            return convert_table(node);
         default:
             throw std::logic_error("unexpected block kind");
         }
+    }
+
+    // Lines hold the header row, the delimiter row, and the body rows.
+    Table convert_table(const Node& node) {
+        std::vector<TableRow> rows;
+        for (std::size_t index = 2; index < node.lines.size(); ++index) {
+            rows.push_back(table_row(node.lines[index]));
+        }
+        const auto delimiter = without_ending(node.lines[1]);
+        return Table{table_row(node.lines[0]),
+                     delimiter.substr(std::min(delimiter.size(),
+                                               delimiter.find_first_not_of(" \t"))),
+                     store(rows, arena_)};
+    }
+
+    TableRow table_row(string_view line) {
+        const auto row = split_row(without_ending(line));
+        std::vector<TableCell> cells;
+        for (const auto& cell : row.cells) {
+            cells.push_back({cell.before, inlines(cell.content)});
+        }
+        return {store(cells, arena_), row.after};
     }
 
     std::span<const Inline> inlines(string_view source) {

@@ -17,4 +17,9 @@ void format_inline(std::span<const Inline> children, ByteOutput& output,
 void format_inline_on_one_line(std::span<const Inline> children, ByteOutput& output,
                                const LinkReferenceLabels& references = {});
 
+// Writes a table cell's inline content on one line. Only a cell that starts its
+// row, without a leading pipe, escapes text that would start a block.
+void format_inline_in_cell(std::span<const Inline> children, ByteOutput& output,
+                           const LinkReferenceLabels& references, bool starts_row);
+
 } // namespace blitz_md

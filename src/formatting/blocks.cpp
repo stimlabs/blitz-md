@@ -57,6 +57,30 @@ void format_code(const CodeBlock& code, ByteOutput& output) {
     output.write("\n");
 }
 
+std::string_view trim_end(std::string_view source) {
+    return source.substr(0, source.find_last_not_of(" \t") + 1);
+}
+
+// Copies the table syntax and spacing as written, except trailing whitespace.
+void format_row(const TableRow& row, ByteOutput& output, const LinkReferenceLabels& references) {
+    for (const auto& cell : row.cells) {
+        output.write(cell.before);
+        format_inline_in_cell(cell.children, output, references,
+                              &cell == &row.cells.front() && cell.before.empty());
+    }
+    output.write(trim_end(row.after));
+    output.write("\n");
+}
+
+void format_table(const Table& table, ByteOutput& output, const LinkReferenceLabels& references) {
+    format_row(table.header, output, references);
+    output.write(trim_end(table.delimiter));
+    output.write("\n");
+    for (const auto& row : table.rows) {
+        format_row(row, output, references);
+    }
+}
+
 std::string list_marker(const List& list, std::size_t index) {
     if (!list.start) {
         return "-";
@@ -194,6 +218,8 @@ private:
                 format_container("> ", "> ", node.children, false);
             } else if constexpr (std::is_same_v<T, List>) {
                 format_list(node, markers_on_line);
+            } else if constexpr (std::is_same_v<T, Table>) {
+                format_table(node, output_, references_);
             } else if constexpr (std::is_same_v<T, HtmlBlock> ||
                                  std::is_same_v<T, LinkReferenceDefinition> ||
                                  std::is_same_v<T, FrontMatter>) {

@@ -740,3 +740,90 @@ BLITZ_MD_TEST(blocks_indentation_tabs_inside_containers_become_spaces) {
     check_document(" - > \t</div>\n", "- >    </div>\n", "L");
     check_document("- a\n\n  b\tc\n", "- a\n\n  b\tc\n", "L");
 }
+
+BLITZ_MD_TEST(blocks_table_cells_get_inline_formatting) {
+    check_document("| _a_ | __b__ |\n| --- | :-: |\n|  _c_  |d|\n",
+                   "| *a* | **b** |\n| --- | :-: |\n|  *c*  |d|\n", "X");
+    check_document("_a_ | b\n:--|--:\nc |_d_\n", "*a* | b\n:--|--:\nc |*d*\n", "X");
+    check_document("| a |\n| - |\n| [_l_](/u \"t\") `_c_` |\n",
+                   "| a |\n| - |\n| [*l*](/u \"t\") `_c_` |\n", "X");
+    // Body rows keep the cells they have, fewer or more than the header's.
+    check_document("| a | b |\n| - | - |\n| _c_ |\n| d | e | _f_ |\n",
+                   "| a | b |\n| - | - |\n| *c* |\n| d | e | *f* |\n", "X");
+    check_document("| a | b |\n| - | - |\n||   |\n", "| a | b |\n| - | - |\n||   |\n", "X");
+}
+
+BLITZ_MD_TEST(blocks_table_cells_keep_the_source_around_their_content) {
+    Document document{"|  a \\| b|c  \n|-|-|\n"};
+    match(document);
+    const auto& header = std::get<Table>(document.blocks.front()).header;
+    require(header.cells.size() == 2, "expected the escaped pipe to stay in the first cell");
+    require(header.cells[0].before == "|  " && header.cells[1].before == "|",
+            "expected the pipes and spacing before each cell's content");
+    require(std::get<Text>(header.cells[0].children.front()).source.starts_with("a "),
+            "expected the first cell's content to start after its spacing");
+    require(header.after == "  ", "expected the trailing whitespace after the last cell");
+    require(std::get<Table>(document.blocks.front()).delimiter == "|-|-|",
+            "expected the delimiter row as written");
+}
+
+BLITZ_MD_TEST(blocks_table_cells_with_escaped_pipes_keep_their_boundaries) {
+    check_document("| _a_ \\| b | c |\n| --- | --- |\n| `x\\|y` | \\\\| d |\n",
+                   "| *a* \\| b | c |\n| --- | --- |\n| `x\\|y` | \\\\| d |\n", "X");
+    check_document("a \\|\n-\\|\n", "a \\| -\\|\n", "P");
+    // The escaped pipe joins the cells, so the header has one cell, not two.
+    check_document("| a \\| b |\n| - | - |\n", "| a \\| b | | - | - |\n", "P");
+    check_document("a \\| b | c\n- | -\n", "a \\| b | c\n\n- | -\n", "PL");
+}
+
+BLITZ_MD_TEST(blocks_table_rows_lose_trailing_whitespace) {
+    check_document("| a | b |  \n| - | - |\t\n| c | d  \n| e |   |\t \n",
+                   "| a | b |\n| - | - |\n| c | d\n| e |   |\n", "X");
+    check_document("> a | b \n> -|- \n> c \n", "> a | b\n> -|-\n> c\n", "Q");
+}
+
+BLITZ_MD_TEST(blocks_tables_end_at_blank_lines_and_other_blocks) {
+    check_document("| a |\n| - |\n| b |\n\nc\n", "| a |\n| - |\n| b |\n\nc\n", "XP");
+    check_document("| a |\n| - |\n> b\n", "| a |\n| - |\n\n> b\n", "XQ");
+    check_document("| a |\n| - |\n# b\n", "| a |\n| - |\n\n# b\n", "XH");
+    check_document("| a |\n| - |\n***\n", "| a |\n| - |\n\n***\n", "XT");
+    check_document("| a |\n| - |\n- b\n", "| a |\n| - |\n\n- b\n", "XL");
+    check_document("| a |\n| - |\n2) b\n", "| a |\n| - |\n\n2. b\n", "XL");
+    check_document("| a |\n| - |\n```\nb\n```\n", "| a |\n| - |\n\n```\nb\n```\n", "XC");
+    check_document("| a |\n| - |\n    b\n", "| a |\n| - |\n\n    b\n", "XC");
+    check_document("| a |\n| - |\n<div>\n", "| a |\n| - |\n\n<div>\n", "XM");
+    check_document("| a |\n| - |\n<span>\n", "| a |\n| - |\n\n<span>\n", "XM");
+    // A line of a single pipe has no cells, so it is not a row.
+    check_document("| a |\n| - |\n|\n", "| a |\n| - |\n\n|\n", "XP");
+    // Lines that look like setext underlines or definitions are rows.
+    check_document("| a |\n| - |\n===\n[b]: /u\n", "| a |\n| - |\n===\n[b]: /u\n", "X");
+}
+
+BLITZ_MD_TEST(blocks_tables_start_where_gfm_starts_them) {
+    // The header row is the last line of a paragraph, and earlier lines stay one.
+    check_document("text\n| _a_ |\n| - |\n", "text\n\n| *a* |\n| - |\n", "PX");
+    check_document("[d]: /u\n| [a][d] |\n| - |\n", "[d]: /u\n\n| [a][d] |\n| - |\n", "RX");
+    // Leading whitespace before a row is dropped, as on paragraph lines.
+    check_document("text\n      | a |\n   | - |\n  | b |\n", "text\n\n| a |\n| - |\n| b |\n", "PX");
+    // Written after a blank line, the header row would otherwise start a list.
+    check_document("text\n2) a | b\n-|-\n", "text\n\n2\\) a | b\n-|-\n", "PX");
+    check_document("| a | b |\n| - |\n", "| a | b | | - |\n", "P");
+    check_document("| a |\n| x |\n", "| a | | x |\n", "P");
+    check_document("| a |\n| : |\n", "| a | | : |\n", "P");
+    check_document("| a |\n|\n", "| a | |\n", "P");
+    check_document("a\n---\n", "## a\n", "H");
+}
+
+BLITZ_MD_TEST(blocks_tables_inside_lists_and_blockquotes) {
+    check_document("- | _a_ |\n  | --- |\n  | b |\n- c\n", "- | *a* |\n  | --- |\n  | b |\n- c\n",
+                   "L");
+    check_document("1. text\n   a | _b_\n   --|--\n", "1. text\n   a | *b*\n   --|--\n", "L");
+    check_document("> | _a_ |  \n> |---|\n> b\n>\n> c\n", "> | *a* |\n> |---|\n> b\n>\n> c\n",
+                   "Q");
+    check_document("- > a|_b_\n  > -|-\n", "- > a|*b*\n  > -|-\n", "L");
+    // Rows are never lazy continuation lines, so these lines end the table.
+    check_document("> | a |\n> | - |\nb\n", "> | a |\n> | - |\n\nb\n", "QP");
+    check_document("- | a |\n  | - |\nb\n", "- | a |\n  | - |\n\nb\n", "LP");
+    // A blank line between the table and the next block makes the list loose.
+    check_document("- | a |\n  | - |\n\n  b\n- c\n", "- | a |\n  | - |\n\n  b\n\n- c\n", "L");
+}
