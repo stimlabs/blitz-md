@@ -189,6 +189,22 @@ BLITZ_MD_TEST(blocks_headings_write_line_breaks_as_spaces) {
     check_document("Title\\\nSubtitle\n", "Title\\\nSubtitle\n", "P");
 }
 
+// Known limitation: the label of a shortcut reference is kept as written so it
+// names the same definition, so a backslash hard break in it stays a backslash.
+BLITZ_MD_TEST(blocks_headings_keep_backslash_in_shortcut_reference_label) {
+    Document input{"[a\\\nb]\n===\n\n[a\\ b]: /url\n"};
+    match(input);
+    Document output{format(input)};
+    require(output.input == "# [a\\ b]\n\n[a\\ b]: /url\n",
+            "unexpected formatted bytes: " + escaped(output.input));
+
+    match(output);
+    const auto& heading = std::get<Heading>(output.blocks[0]);
+    require(heading.children.size() == 1 && std::holds_alternative<Link>(heading.children[0]),
+            "expected the shortcut reference to resolve to a link");
+    require(format(output) == output.input, "formatting again changed the output");
+}
+
 BLITZ_MD_TEST(blocks_front_matter_takes_precedence_over_breaks_and_headings) {
     check_example(96, "---\nFoo\n---\n\n## Bar\n\nBaz\n", "FHP");
     check_unchanged_examples({98}, "F");
