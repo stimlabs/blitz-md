@@ -35,18 +35,21 @@ struct InlineOutput {
     bool has_literal_star = false;
     bool after_soft_break = false;
     bool after_hard_break = false;
+    // Headings end at their line ending, so they write each line break as a space.
+    bool single_line = false;
 
     void write(std::string_view source, Star kind = Star::ordinary) {
         bytes.append(source);
         stars.resize(bytes.size(), kind);
     }
 
-    // Writes a source line with its CRLF, CR, or LF ending, if any, as LF.
+    // Writes a source line with its CRLF, CR, or LF ending, if any, as LF,
+    // or as a space on a single line.
     void write_line(std::string_view line) {
         const auto content = line.substr(0, line.find_first_of("\r\n"));
         write(content);
         if (content.size() < line.size()) {
-            write("\n");
+            write(single_line ? " " : "\n");
         }
     }
 
@@ -142,6 +145,14 @@ void write_inlines(const std::vector<detail::InlinePart>& children, InlineOutput
             } else if constexpr (std::is_same_v<T, SoftBreak>) {
                 output.write(" ");
             } else if constexpr (std::is_same_v<T, HardBreak>) {
+                // On a single line, a hard break becomes a soft break, and the
+                // literal backslash before a space-spelled break needs no escape.
+                if (output.single_line) {
+                    output.write(" ");
+                    output.after_soft_break = true;
+                    output.after_hard_break = false;
+                    return;
+                }
                 if (node.escape_preceding_backslash) {
                     output.write("\\");
                 }
@@ -239,16 +250,27 @@ void escape_literal_stars(InlineOutput& output, const LinkReferenceLabels& refer
     }
 }
 
-} // namespace
-
-void format_inline(std::span<const Inline> children, ByteOutput& output,
-                   const LinkReferenceLabels& references) {
+void write_formatted(std::span<const Inline> children, ByteOutput& output,
+                     const LinkReferenceLabels& references, bool single_line) {
     InlineOutput candidate;
+    candidate.single_line = single_line;
     write_inlines(detail::collect_inlines(children), candidate);
     escape_literal_stars(candidate, references);
     if (!candidate.bytes.empty()) {
         output.write(candidate.bytes);
     }
+}
+
+} // namespace
+
+void format_inline(std::span<const Inline> children, ByteOutput& output,
+                   const LinkReferenceLabels& references) {
+    write_formatted(children, output, references, false);
+}
+
+void format_inline_on_one_line(std::span<const Inline> children, ByteOutput& output,
+                               const LinkReferenceLabels& references) {
+    write_formatted(children, output, references, true);
 }
 
 } // namespace blitz_md

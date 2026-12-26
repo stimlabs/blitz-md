@@ -10,4 +10,8 @@ namespace blitz_md {
 void format_inline(std::span<const Inline> children, ByteOutput& output,
                    const LinkReferenceLabels& references = {});
 
+// Like format_inline, but writes every line break as a space, as headings need.
+void format_inline_on_one_line(std::span<const Inline> children, ByteOutput& output,
+                               const LinkReferenceLabels& references = {});
+
 } // namespace blitz_md

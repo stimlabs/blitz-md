@@ -44,6 +44,28 @@ BLITZ_MD_TEST(document_equivalence_normalizes_break_whitespace) {
     unequal(Paragraph{hard}, Paragraph{soft}, "document.blocks[0].inlines[1]");
 }
 
+BLITZ_MD_TEST(document_equivalence_compares_heading_line_breaks_as_spaces) {
+    const std::array<Inline, 3> hard{Text{"first"}, HardBreak{}, Text{" \tsecond"}};
+    const std::array<Inline, 1> space{Text{"first second"}};
+    equal(Heading{1, hard}, Heading{1, space});
+    unequal(Paragraph{hard}, Paragraph{space}, "document.blocks[0].inlines[1]");
+
+    const std::array<Inline, 3> escaped{Text{"first\\"}, HardBreak{true}, Text{"second"}};
+    const std::array<Inline, 1> escaped_space{Text{"first\\ second"}};
+    equal(Heading{1, escaped}, Heading{1, escaped_space});
+
+    const std::array<std::string_view, 2> code_lines{"a\r\n", "  b"};
+    const std::array<std::string_view, 1> code_line{"a   b"};
+    const std::array<Inline, 1> code{CodeSpan{code_lines, 1}};
+    const std::array<Inline, 1> code_joined{CodeSpan{code_line, 1}};
+    equal(Heading{1, code}, Heading{1, code_joined});
+    unequal(Paragraph{code}, Paragraph{code_joined}, "document.blocks[0].inlines[0].literal.lines[0]");
+
+    const std::array<std::string_view, 1> code_other{"a  b"};
+    const std::array<Inline, 1> code_different{CodeSpan{code_other, 1}};
+    unequal(Heading{1, code}, Heading{1, code_different}, "document.blocks[0].inlines[0].literal");
+}
+
 BLITZ_MD_TEST(document_equivalence_flattens_only_matching_emphasis) {
     const std::array<Inline, 1> text{Text{"words"}};
     const std::array<Inline, 1> emphasis{Emphasis{text}};
