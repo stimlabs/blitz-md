@@ -366,6 +366,7 @@ BLITZ_MD_TEST(blocks_text_that_would_start_a_block_is_escaped) {
     check_document("_\n_\n_\n", "\\_ _ _\n", "P");
     check_document("> a\nb\\\n=\n", "> a b\\\n> \\=\n", "Q");
     check_document("> a\nb\\\n==  \n", "> a b\\\n> \\==\n", "Q");
+    check_document("> a\nb\\\n--\n", "> a b\\\n> \\--\n", "Q");
     check_document("[r]: /u\n2) x\n", "[r]: /u\n\n2\\) x\n", "RP");
     check_document("[r]: /u\n-\n", "[r]: /u\n\n\\-\n", "RP");
     check_document("[r]: /u\n*\n", "[r]: /u\n\n\\*\n", "RP");
@@ -390,6 +391,19 @@ BLITZ_MD_TEST(blocks_text_that_would_not_start_a_block_is_not_escaped) {
     check_document("foo\\\n= a\n", "foo\\\n= a\n", "P");
     check_document("a\n_\n_\n", "a _ _\n", "P");
     check_document("[r]: /u\n= x\n", "[r]: /u\n\n= x\n", "RP");
+    check_document("foo\\\n    1. a\n", "foo\\\n    1. a\n", "P");
+    check_document("foo\\\n    -\n", "foo\\\n    -\n", "P");
+}
+
+// A reference label rewritten to its source spelling keeps its source lines,
+// which have the meaning they had in the source.
+BLITZ_MD_TEST(blocks_rewritten_reference_labels_are_not_escaped) {
+    check_document("[foo\\\n1.\na][]\n\n[foo\\ 1. a]: /u\n",
+                   "[foo\\\n1.\na][]\n\n[foo\\ 1. a]: /u\n", "PR");
+    check_document("[foo\\\n1.\na]\n\n[foo\\ 1. a]: /u\n",
+                   "[foo\\\n1.\na]\n\n[foo\\ 1. a]: /u\n", "PR");
+    check_document("[a\n      - x\\\n1.\nc][]\n\n[a - x\\ 1. c]: /u\n",
+                   "[a\n      - x\\\n1.\nc][]\n\n[a - x\\ 1. c]: /u\n", "PR");
 }
 
 BLITZ_MD_TEST(blocks_escapes_in_the_source_are_not_doubled) {
