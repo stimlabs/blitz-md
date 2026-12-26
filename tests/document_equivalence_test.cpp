@@ -166,7 +166,15 @@ BLITZ_MD_TEST(document_equivalence_accepts_closing_an_eof_fence) {
     const std::array<Block, 2> input{open, ThematicBreak{}};
     const std::array<Block, 2> output{closed, ThematicBreak{}};
     require(difference(input, output) == "document.blocks[0].fence.closing",
-            "an open fence can only be closed at EOF");
+            "an open fence can only be closed at the end of its container");
+
+    const std::array<Block, 1> open_alone{open};
+    const std::array<Block, 1> closed_alone{closed};
+    equal(Blockquote{open_alone}, Blockquote{closed_alone});
+    const std::array<ListItem, 2> open_items{ListItem{open_alone}, ListItem{input}};
+    const std::array<ListItem, 2> closed_items{ListItem{closed_alone}, ListItem{input}};
+    equal(List{std::nullopt, true, open_items}, List{std::nullopt, true, closed_items});
+    unequal(Blockquote{input}, Blockquote{output}, "document.blocks[0].blocks[0].fence.closing");
 }
 
 BLITZ_MD_TEST(document_equivalence_ignores_only_inserted_separators_between_same_kind_lists) {
@@ -196,6 +204,32 @@ BLITZ_MD_TEST(document_equivalence_ignores_only_inserted_separators_between_same
     require(difference(mixed_input, mixed_output) == "document.blocks[1]",
             "a separator between unlike lists is meaningful");
     unequal(unordered, List{std::nullopt, false, items}, "document.blocks[0].tight");
+}
+
+BLITZ_MD_TEST(document_equivalence_ignores_separators_before_indented_blocks_after_lists) {
+    const std::array<ListItem, 1> items{ListItem{}};
+    const List list{std::nullopt, true, items};
+    const std::array<std::string_view, 1> comment{"<!-- -->\n"};
+    const HtmlBlock separator{comment};
+    const std::array<std::string_view, 1> literal{"code"};
+    const std::array<std::string_view, 1> indented_html{"  <div>"};
+    const std::array<std::string_view, 1> indented_definition{"\t[a]: /u"};
+    const std::array<std::string_view, 1> html{"<div>"};
+
+    for (const Block& next : {Block{CodeBlock{literal, std::nullopt}},
+                              Block{HtmlBlock{indented_html}},
+                              Block{LinkReferenceDefinition{indented_definition}}}) {
+        const std::array<Block, 2> input{list, next};
+        const std::array<Block, 3> output{list, separator, next};
+        require(!difference(input, output), "expected the inserted separator to be ignored");
+    }
+    for (const Block& next : {Block{CodeBlock{literal, CodeFence{"```", "", "```"}}},
+                              Block{HtmlBlock{html}}}) {
+        const std::array<Block, 2> input{list, next};
+        const std::array<Block, 3> output{list, separator, next};
+        require(difference(input, output).value_or("").starts_with("document.blocks[1]"),
+                "a separator before an unindented block is meaningful");
+    }
 }
 
 BLITZ_MD_TEST(document_equivalence_detects_changed_link_and_image_targets) {

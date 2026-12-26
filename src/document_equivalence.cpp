@@ -88,15 +88,15 @@ Difference compare_sequence(std::span<const T> input, std::span<const T> output,
 
 Difference compare_lines(std::span<const std::string_view> input,
                          std::span<const std::string_view> output, const std::string& path,
-                         bool input_open_at_eof = false, bool output_open_at_eof = false) {
+                         bool input_open = false, bool output_open = false) {
     return compare_sequence(input, output, path, ".lines",
         [&](const auto& a, const auto& b, const auto& location) -> Difference {
             if (equal_source(a, b)) {
                 return std::nullopt;
             }
             if (&a == &input.back() && &b == &output.back() &&
-                ((input_open_at_eof && equal_with_added_line_ending(a, b)) ||
-                 (output_open_at_eof && equal_with_added_line_ending(b, a)))) {
+                ((input_open && equal_with_added_line_ending(a, b)) ||
+                 (output_open && equal_with_added_line_ending(b, a)))) {
                 return std::nullopt;
             }
             return location;
@@ -281,10 +281,29 @@ Difference compare_row(const TableRow& input, const TableRow& output, const std:
     return std::nullopt;
 }
 
-bool same_list_kind(const Block& a, const Block& b) {
-    const auto* left = std::get_if<List>(&a);
-    const auto* right = std::get_if<List>(&b);
-    return left && right && left->start.has_value() == right->start.has_value();
+bool indented_first_line(std::span<const std::string_view> lines) {
+    return !lines.empty() && !lines.front().empty() && horizontal_space(lines.front().front());
+}
+
+// Whether next would continue the list block without a separator between them:
+// a list of the same kind, or a block whose first line is indented.
+bool continues_list(const Block& block, const Block& next) {
+    const auto* list = std::get_if<List>(&block);
+    if (!list) {
+        return false;
+    }
+    return std::visit([&](const auto& node) {
+        using T = std::decay_t<decltype(node)>;
+        if constexpr (std::is_same_v<T, List>) {
+            return node.start.has_value() == list->start.has_value();
+        } else if constexpr (std::is_same_v<T, CodeBlock>) {
+            return !node.fence.has_value();
+        } else if constexpr (std::is_same_v<T, HtmlBlock> ||
+                             std::is_same_v<T, LinkReferenceDefinition>) {
+            return indented_first_line(node.lines);
+        }
+        return false;
+    }, next);
 }
 
 bool is_list_separator(const Block& block) {
@@ -298,10 +317,12 @@ bool is_list_separator(const Block& block) {
 }
 
 Difference compare_blocks(std::span<const Block> input, std::span<const Block> output,
-                          const std::string& path, bool at_eof);
+                          const std::string& path);
 
+// A block at the end of its container can be a fenced code block that the
+// container's end closes, which the formatter writes with a closing fence.
 Difference compare_block(const Block& input, const Block& output, const std::string& path,
-                         bool at_eof) {
+                         bool at_end) {
     if (input.index() != output.index()) {
         return path;
     }
@@ -316,7 +337,7 @@ Difference compare_block(const Block& input, const Block& output, const std::str
             }
             return compare_inlines(node.children, other.children, path, true);
         } else if constexpr (std::is_same_v<T, Blockquote>) {
-            return compare_blocks(node.children, other.children, path, at_eof);
+            return compare_blocks(node.children, other.children, path);
         } else if constexpr (std::is_same_v<T, List>) {
             if (node.start != other.start) {
                 return path + ".start";
@@ -326,15 +347,14 @@ Difference compare_block(const Block& input, const Block& output, const std::str
             }
             return compare_sequence(node.items, other.items, path, ".items",
                 [&](const auto& a, const auto& b, const auto& location) {
-                    const bool last = &a == &node.items.back() && &b == &other.items.back();
-                    return compare_blocks(a.children, b.children, location, at_eof && last);
+                    return compare_blocks(a.children, b.children, location);
                 });
         } else if constexpr (std::is_same_v<T, CodeBlock>) {
             if (node.fence.has_value() != other.fence.has_value()) {
                 return path + ".fence";
             }
-            bool input_open_at_eof = false;
-            bool output_open_at_eof = false;
+            bool input_open = false;
+            bool output_open = false;
             if (node.fence) {
                 const auto& a = *node.fence;
                 const auto& b = *other.fence;
@@ -344,17 +364,17 @@ Difference compare_block(const Block& input, const Block& output, const std::str
                 if (!equal_source(a.info, b.info)) {
                     return path + ".fence.info";
                 }
-                if (at_eof && a.closing != b.closing) {
-                    input_open_at_eof = a.closing.empty() && equal_source(a.opening, b.closing);
-                    output_open_at_eof = b.closing.empty() && equal_source(b.opening, a.closing);
+                if (at_end && a.closing != b.closing) {
+                    input_open = a.closing.empty() && equal_source(a.opening, b.closing);
+                    output_open = b.closing.empty() && equal_source(b.opening, a.closing);
                 }
             }
             if (auto difference = compare_lines(node.literal, other.literal, path + ".literal",
-                                                input_open_at_eof, output_open_at_eof)) {
+                                                input_open, output_open)) {
                 return difference;
             }
             if (node.fence && !equal_source(node.fence->closing, other.fence->closing) &&
-                !input_open_at_eof && !output_open_at_eof) {
+                !input_open && !output_open) {
                 return path + ".fence.closing";
             }
             return std::nullopt;
@@ -374,16 +394,17 @@ Difference compare_block(const Block& input, const Block& output, const std::str
 }
 
 Difference compare_blocks(std::span<const Block> input, std::span<const Block> output,
-                          const std::string& path, bool at_eof) {
+                          const std::string& path) {
     std::size_t i = 0, j = 0;
     for (; i < input.size() && j < output.size(); ++i, ++j) {
         if (i > 0 && j > 0 && j + 1 < output.size() && is_list_separator(output[j]) &&
-            same_list_kind(input[i - 1], input[i]) && same_list_kind(output[j - 1], output[j + 1])) {
+            continues_list(input[i - 1], input[i]) &&
+            continues_list(output[j - 1], output[j + 1])) {
             ++j;
         }
         const bool last = i + 1 == input.size() && j + 1 == output.size();
         if (auto mismatch = compare_block(input[i], output[j], indexed(path, ".blocks", i),
-                                          at_eof && last)) {
+                                          last)) {
             return mismatch;
         }
     }
@@ -396,7 +417,7 @@ Difference compare_blocks(std::span<const Block> input, std::span<const Block> o
 } // namespace
 
 std::optional<std::string> document_difference(const Document& input, const Document& output) {
-    return compare_blocks(input.blocks, output.blocks, "document", true);
+    return compare_blocks(input.blocks, output.blocks, "document");
 }
 
 } // namespace blitz_md
