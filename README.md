@@ -58,4 +58,3 @@ Pass exactly one of `--check` and `--write`. Pass files or directories as litera
 
 - [CommonMark Spec](https://spec.commonmark.org/0.31.2/) (version 0.31.2)
 - [GitHub Flavored Markdown Spec](https://github.github.com/gfm/) (version 0.29)
-
