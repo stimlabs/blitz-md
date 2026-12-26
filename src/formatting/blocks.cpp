@@ -2,6 +2,7 @@
 #include "formatting/inline.hpp"
 #include "matching/blocks.hpp"
 
+#include <cstddef>
 #include <stdexcept>
 #include <string>
 #include <type_traits>
@@ -49,21 +50,49 @@ void format_code(const CodeBlock& code, ByteOutput& output) {
     output.write("\n");
 }
 
-bool starts_with_whitespace(std::span<const std::string_view> lines) {
-    return !lines.empty() && (lines.front().starts_with(' ') || lines.front().starts_with('\t'));
+std::string list_marker(const List& list, std::size_t index) {
+    return list.start ? std::to_string(*list.start + index) + "." : "-";
+}
+
+// The column where the text of a list's last item starts, after numbering.
+std::size_t last_item_content_column(const List& list) {
+    return list_marker(list, list.items.size() - 1).size() + 1;
+}
+
+// Counts each tab as a full tab stop, the most it can span, because the
+// formatter's prefixes can end at other columns than tab stops.
+std::size_t indentation_columns(std::span<const std::string_view> lines) {
+    if (lines.empty()) {
+        return 0;
+    }
+    const auto line = lines.front();
+    std::size_t columns = 0;
+    for (const char character : line.substr(0, line.find_first_not_of(" \t"))) {
+        columns += character == '\t' ? 4 : 1;
+    }
+    return columns;
+}
+
+// The columns of indentation a block's first line is written with: the code
+// indentation plus the literal's own, or the indentation of copied lines.
+std::size_t written_indentation(const Block& block) {
+    if (const auto* code = std::get_if<CodeBlock>(&block)) {
+        return code->fence ? 0 : 4 + indentation_columns(code->literal);
+    }
+    if (const auto* html = std::get_if<HtmlBlock>(&block)) {
+        return indentation_columns(html->lines);
+    }
+    const auto* definition = std::get_if<LinkReferenceDefinition>(&block);
+    return definition ? indentation_columns(definition->lines) : 0;
 }
 
 // HTML blocks and link reference definitions keep their indentation as written.
 bool copied_with_indentation(const Block& block) {
-    if (const auto* html = std::get_if<HtmlBlock>(&block)) {
-        return starts_with_whitespace(html->lines);
-    }
-    const auto* definition = std::get_if<LinkReferenceDefinition>(&block);
-    return definition && starts_with_whitespace(definition->lines);
+    return !std::holds_alternative<CodeBlock>(block) && written_indentation(block) > 0;
 }
 
 // The next block would become part of the list: a list of the same kind, or a
-// block whose first line starts with whitespace, such as indented code.
+// block, such as indented code, written indented up to the last item's text.
 bool needs_list_separator(const Block& block, const Block& next) {
     const auto* list = std::get_if<List>(&block);
     if (!list) {
@@ -72,10 +101,7 @@ bool needs_list_separator(const Block& block, const Block& next) {
     if (const auto* next_list = std::get_if<List>(&next)) {
         return list->start.has_value() == next_list->start.has_value();
     }
-    if (const auto* code = std::get_if<CodeBlock>(&next)) {
-        return !code->fence;
-    }
-    return copied_with_indentation(next);
+    return !list->items.empty() && written_indentation(next) >= last_item_content_column(*list);
 }
 
 class BlockFormatter {
@@ -119,7 +145,7 @@ private:
             if (index > 0 && !list.tight) {
                 output_.write("\n");
             }
-            const auto marker = list.start ? std::to_string(*list.start + index) + "." : "-";
+            const auto marker = list_marker(list, index);
             const auto& children = list.items[index].children;
             const std::string indent(marker.size() + 1, ' ');
             // Spaces after a marker would become part of the marker, so an item

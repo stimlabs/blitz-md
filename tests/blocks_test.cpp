@@ -513,6 +513,8 @@ BLITZ_MD_TEST(blocks_lists_split_by_a_marker_change_stay_separate) {
     check_document("1) a\n2. b\n", "1. a\n\n<!-- -->\n\n2. b\n", "LL");
     check_document("- a\n1. b\n", "- a\n\n1. b\n", "LL");
     check_document("- a\n  - b\n\n<!-- -->\n\n- c\n", "- a\n  - b\n\n<!-- -->\n\n- c\n", "LML");
+    check_document("- a\n\n  - b\n  + c\n", "- a\n\n  - b\n\n  <!-- -->\n\n  - c\n", "L");
+    check_document("> - a\n> + b\n", "> - a\n>\n> <!-- -->\n>\n> - b\n", "Q");
     check_example(303, "Foo\n\n- bar\n- baz\n", "PL");
     check_example(304,
         "The number of windows in my house is 14.  The number of doors is 6.\n", "P");
@@ -525,6 +527,19 @@ BLITZ_MD_TEST(blocks_blocks_indented_after_a_list_stay_outside_it) {
     check_example(313, "1. a\n\n2. b\n\n<!-- -->\n\n    3. c\n", "LC");
     check_document("-   a\n\n  <div>\n", "- a\n\n<!-- -->\n\n  <div>\n", "LM");
     check_document("-   a\n\n  [b]: /u\n", "- a\n\n<!-- -->\n\n  [b]: /u\n", "LR");
+    check_document("1.   a\n\n    code\n", "1. a\n\n<!-- -->\n\n    code\n", "LC");
+    check_document("-    a\n\n\tcode\n", "- a\n\n<!-- -->\n\n    code\n", "LC");
+}
+
+// Blocks indented less than the last item's text can't join it, so they get
+// no separator.
+BLITZ_MD_TEST(blocks_blocks_indented_less_than_the_last_item_need_no_separator) {
+    check_document("-    a\n\n <div>\n", "- a\n\n <div>\n", "LM");
+    check_document("-    a\n\n [b]: /u\n", "- a\n\n [b]: /u\n", "LR");
+    check_document("1.   a\n\n  <div>\n", "1. a\n\n  <div>\n", "LM");
+    check_document("100. a\n\n    code\n", "100. a\n\n    code\n", "LC");
+    check_document("1. a\n100. b\n\n    code\n", "1. a\n2. b\n\n<!-- -->\n\n    code\n", "LC");
+    check_document("99. a\n99.  b\n\n    code\n", "99. a\n100. b\n\n    code\n", "LC");
 }
 
 BLITZ_MD_TEST(blocks_ordered_markers_count_up_from_the_start) {
@@ -558,9 +573,21 @@ BLITZ_MD_TEST(blocks_reference_links_resolve_definitions_in_containers) {
     require(std::holds_alternative<Link>(first_inline(listed.blocks[0])),
             "expected the paragraph to link to the later definition in the list item");
 
+    Document example_218{corpus.get_example(218).markdown};
+    match(example_218);
+    require(std::holds_alternative<Link>(first_inline(example_218.blocks[0])),
+            "expected example 218 to link to the definition in the blockquote");
+
+    Document emphasized{"- [*a*]: /u\n\n[*a*]\n"};
+    match(emphasized);
+    require(std::holds_alternative<Link>(first_inline(emphasized.blocks[1])),
+            "expected the emphasized label to link to the definition in the list item");
+
     check_example(218, "[foo]\n\n> [foo]: /url\n", "PQ");
     check_document("> [foo]: /url\n\n- [foo]\n", "> [foo]: /url\n\n- [foo]\n", "QL");
     check_document("- [*a*]: /u\n\n[*a*]\n", "- [*a*]: /u\n\n[*a*]\n", "LP");
+    // Unresolved, the label would be formatted as `[*a*]`.
+    check_document("- [_a_]: /u\n\n[_a_]\n", "- [_a_]: /u\n\n[_a_]\n", "LP");
 }
 
 BLITZ_MD_TEST(blocks_indented_lines_after_breaks_inside_containers) {
