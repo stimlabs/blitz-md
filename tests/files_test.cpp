@@ -489,3 +489,224 @@ BLITZ_MD_TEST(cli_formats_the_start_and_end_of_files) {
     const auto empty = invoke_blitz_md({"--check", "note.md"});
     require(empty.code == 0 && empty.output.empty(), "an empty file should be formatted");
 }
+
+namespace {
+
+using Paths = std::vector<fs::path>;
+
+blitz_md::FileDiscovery discover_excluding(std::initializer_list<fs::path> arguments,
+                                           std::initializer_list<std::string> exclusions) {
+    return discover_markdown_files(std::span{arguments.begin(), arguments.size()},
+                                   std::span{exclusions.begin(), exclusions.size()});
+}
+
+void require_discovery(const blitz_md::FileDiscovery& result, const Paths& expected,
+                       std::string_view message) {
+    if (!result.errors.empty()) {
+        blitz_md::test::add_failure_context(result.errors.front().path.string() + ": " +
+                                            result.errors.front().message);
+    }
+    if (result.paths != expected) {
+        std::string found = "found:";
+        for (const auto& path : result.paths) {
+            found += " " + path.string();
+        }
+        blitz_md::test::add_failure_context(found);
+    }
+    require(result.errors.empty() && result.paths == expected, message);
+}
+
+} // namespace
+
+BLITZ_MD_TEST(discovery_excludes_names_and_name_patterns_at_any_depth) {
+    const TempDirectory temp;
+    const WorkingDirectory cwd(temp.path);
+    for (const auto* file : {"a.md", ".venv/x.md", "sub/node_modules/deep/y.md", "sub/z.md", "my folder/w.md",
+                             "sub/my folder.md", "build-3/q.md", "build-3.md", "sub/build-x.md", "build.md"}) {
+        put_file(temp.path / file);
+    }
+    const fs::path here{"."};
+
+    const auto result = discover_excluding({"."}, {".venv", "node_modules", "my folder", "build-*"});
+    require_discovery(result, {here / "a.md", here / "build.md", here / "sub" / "my folder.md", here / "sub" / "z.md"},
+                      "names and name patterns should exclude files and directories at any depth");
+
+    require_discovery(discover_excluding({"."}, {}),
+                      discover_markdown_files(std::span{&here, 1}).paths,
+                      "without exclusions, discovery should find the same files as before");
+}
+
+BLITZ_MD_TEST(discovery_excludes_paths_relative_to_the_current_directory) {
+    const TempDirectory temp;
+    const WorkingDirectory cwd(temp.path);
+    put_file(temp.path / "node_modules/a.md");
+    put_file(temp.path / "sub/node_modules/b.md");
+    put_file(temp.path / "docs/generated/c.md");
+    put_file(temp.path / "docs/api/v1/generated/d.md");
+    put_file(temp.path / "docs/e.md");
+    const auto absolute = fs::current_path();
+
+    for (const auto& exclusion : {std::string("./node_modules"), std::string("node_modules/"),
+                                  (absolute / "node_modules").string(), std::string("sub/../node_modules")}) {
+        require_discovery(discover_excluding({"node_modules", "sub"}, {exclusion}),
+                          {fs::path("sub") / "node_modules" / "b.md"},
+                          "a relative path should exclude only the directory in the current directory");
+        require_discovery(discover_excluding({absolute / "node_modules", absolute / "sub"}, {exclusion}),
+                          {absolute / "sub" / "node_modules" / "b.md"},
+                          "relative and absolute paths should exclude the same files");
+    }
+
+    require_discovery(discover_excluding({"docs"}, {"docs/**/generated"}), {fs::path("docs") / "e.md"},
+                      "a path pattern should match directories at any depth below its literal part");
+    require_discovery(discover_excluding({"docs"}, {"generated/c.md"}),
+                      {fs::path("docs") / "api" / "v1" / "generated" / "d.md", fs::path("docs") / "e.md",
+                       fs::path("docs") / "generated" / "c.md"},
+                      "a path should be relative to the current directory, not to the scanned path");
+}
+
+BLITZ_MD_TEST(discovery_name_exclusions_skip_the_current_directory_and_its_parents) {
+    const TempDirectory temp;
+    const auto project = temp.path / "build-1" / "project";
+    put_file(project / "a.md");
+    put_file(project / "build-2" / "b.md");
+    put_file(temp.path / "build-1" / "other" / "c.md");
+    const WorkingDirectory cwd(project);
+    const auto absolute = fs::current_path();
+
+    require_discovery(discover_excluding({"."}, {"build-*"}), {fs::path(".") / "a.md"},
+                      "a relative input path should skip build-2 but not its parent build-1");
+    require_discovery(discover_excluding({absolute}, {"build-*"}), {absolute / "a.md"},
+                      "an absolute input path should skip build-2 but not its parent build-1");
+    require_discovery(discover_excluding({"../other"}, {"build-*"}), {fs::path("..") / "other" / "c.md"},
+                      "a sibling of the current directory should not be excluded by a parent's name");
+}
+
+BLITZ_MD_TEST(discovery_name_exclusions_apply_outside_the_current_directory) {
+    const TempDirectory temp;
+    put_file(temp.path / "app" / "node_modules" / "a.md");
+    put_file(temp.path / "app" / "b.md");
+    fs::create_directory(temp.path / "work");
+    const WorkingDirectory cwd(temp.path / "work");
+
+    require_discovery(discover_excluding({temp.path / "app"}, {"node_modules"}), {temp.path / "app" / "b.md"},
+                      "a name should match directories in input paths outside the current directory");
+    require_discovery(discover_excluding({"../app"}, {"node_modules"}), {fs::path("../app") / "b.md"},
+                      "a name should match directories in relative input paths outside the current directory");
+}
+
+BLITZ_MD_TEST(discovery_excludes_input_paths_and_ignores_missing_exclusions) {
+    const TempDirectory temp;
+    const WorkingDirectory cwd(temp.path);
+    put_file(temp.path / "node_modules/a.md");
+    put_file(temp.path / "note.md");
+
+    require_discovery(discover_excluding({"node_modules/a.md", "node_modules", "note.md"}, {"node_modules"}),
+                      {"note.md"}, "input paths inside excluded directories should not be processed");
+    require_discovery(discover_excluding({"note.md"}, {"note.md"}), {},
+                      "an input path that matches an exclusion should not be processed");
+    require_discovery(discover_excluding({"note.md"}, {"missing", "./missing/dir", "/missing-blitz-md/*", ""}),
+                      {"note.md"}, "missing exclusions should match nothing and cause no error");
+}
+
+#ifndef _WIN32
+BLITZ_MD_TEST(discovery_does_not_scan_excluded_directories) {
+    const TempDirectory temp;
+    const WorkingDirectory cwd(temp.path);
+    put_file(temp.path / "note.md");
+    put_file(temp.path / "node_modules/private/a.md");
+    put_file(temp.path / "locked/b.md");
+    fs::permissions("node_modules/private", fs::perms::none);
+    fs::permissions("locked", fs::perms::none);
+
+    const auto unrestricted = discover_excluding({"."}, {});
+    const auto result = discover_excluding({"."}, {"node_modules", "./locked"});
+    fs::permissions("node_modules/private", fs::perms::owner_all);
+    fs::permissions("locked", fs::perms::owner_all);
+
+    // Privileged users can read the directories anyway, so only check the error when it occurs.
+    require(unrestricted.errors.size() == 2 || unrestricted.errors.empty(),
+            "the scan without exclusions should fail on both unreadable directories, if any");
+    require_discovery(result, {fs::path(".") / "note.md"}, "unreadable excluded directories should not be scanned");
+}
+
+BLITZ_MD_TEST(discovery_exclusions_follow_symlinks) {
+    const TempDirectory temp;
+    const WorkingDirectory cwd(temp.path);
+    put_file(temp.path / "vendor/a.md");
+    put_file(temp.path / "node_modules/x.md");
+    put_file(temp.path / "note.md");
+    fs::create_directory_symlink("vendor", "deps");
+    fs::create_directory_symlink("vendor", "alias");
+    fs::create_symlink(temp.path / "node_modules" / "x.md", "link.md");
+    const fs::path here{"."};
+
+    require_discovery(discover_excluding({"."}, {"vendor", "node_modules"}), {here / "note.md"},
+                      "a symlink should be skipped when its target matches");
+    require_discovery(discover_excluding({"."}, {"./deps"}), {here / "link.md", here / "note.md"},
+                      "excluding a symlink by path should also exclude its target");
+    require_discovery(discover_excluding({"."}, {"./deps/*.md"}), {here / "link.md", here / "note.md"},
+                      "a path pattern through a symlink should also match in its target");
+    require_discovery(discover_excluding({"."}, {"alias", "link.md", "node_modules"}),
+                      {here / "deps" / "a.md", here / "note.md"},
+                      "excluding a symlink by name should leave its target to other paths");
+}
+#endif
+
+BLITZ_MD_TEST(cli_rejects_invalid_exclusions_before_processing) {
+    const TempDirectory temp;
+    const WorkingDirectory cwd(temp.path);
+    put_file(temp.path / "note.md", "pending");
+    put_file(temp.path / "docs/a.md", "pending");
+    const auto unexpected_format = [](std::string_view) {
+        require(false, "usage errors should prevent formatting");
+        return std::string{};
+    };
+    const std::initializer_list<const char*> cases[]{
+        {"--check", "note.md", "--exclude"},
+        {"--check", "note.md", "--exclude", "--write"},
+        {"--check", "--exclude", "node_modules"},
+        {"--exclude", "node_modules", "--check"},
+        {"--write", "--exclude", "node_modules", "docs"},
+        {"--check", "note.md", "--exclude", "--", "x"},
+        {"--check", "note.md", "--exclude", "x", "--"},
+        {"--check", "note.md", "--exclude", "x", "--", "docs"},
+        {"note.md", "--exclude", "x", "--check", "docs"},
+        {"--check", "note.md", "--exclude", "x", "--unknown"},
+    };
+
+    for (const auto arguments : cases) {
+        const auto result = invoke_cli(arguments, unexpected_format);
+        require(result.code == 1 && result.output.empty() && result.errors.starts_with("blitz-md: "),
+                "invalid exclusions should produce a usage error");
+    }
+}
+
+BLITZ_MD_TEST(cli_skips_excluded_files_in_both_modes) {
+    const TempDirectory temp;
+    const WorkingDirectory cwd(temp.path);
+    put_file(temp.path / "note.md", "pending");
+    put_file(temp.path / "node_modules/a.md", "pending");
+    put_file(temp.path / "build-1/b.md", "pending");
+    put_file(temp.path / "my folder/c.md", "pending");
+    const auto expected = (fs::path(".") / "note.md").string() + "\n";
+
+    const auto check = invoke_cli({"--check", ".", "--exclude", "node_modules", "build-*", "my folder"});
+    require(check.code == 2 && check.output == expected && check.errors.empty(),
+            "check should skip excluded files");
+
+    const auto excluded_input = invoke_cli({"--check", "node_modules/a.md", "--exclude", "node_modules"});
+    require(excluded_input.code == 0 && excluded_input.output.empty() && excluded_input.errors.empty(),
+            "exclusions should take priority over input paths");
+
+    const auto missing = invoke_cli({"--check", "node_modules", "--exclude", "missing", "./node_modules"});
+    require(missing.code == 0 && missing.output.empty() && missing.errors.empty(),
+            "a missing exclusion should produce no output and not change the exit code");
+
+    const auto write = invoke_cli({".", "--exclude", "node_modules", "--exclude", "build-*", "my folder", "--write"});
+    require(write.code == 0 && write.output == expected && write.errors.empty(),
+            "write should skip excluded files, with options after the exclusions");
+    require(read_bytes("note.md") == "formatted\n", "write should rewrite the included file");
+    for (const auto* excluded : {"node_modules/a.md", "build-1/b.md", "my folder/c.md"}) {
+        require(read_bytes(excluded) == "pending", "write should leave excluded files unchanged");
+    }
+}
