@@ -6,8 +6,8 @@ A fast, opinionated Markdown formatter.
 
 ## Commands
 
-- `blitz-md --check [PATH ...]` reports files that need formatting.
-- `blitz-md --write [PATH ...]` formats changed files in place.
+- `blitz-md --check [PATH ...] [--exclude VALUE ...]` reports files that need formatting.
+- `blitz-md --write [PATH ...] [--exclude VALUE ...]` formats changed files in place.
 
 Pass exactly one of `--check` and `--write`. Pass files or directories as literal paths, and put `--` before paths that start with `-`. With no paths, Blitz-MD starts in the current directory (`.`).
 
@@ -16,6 +16,34 @@ Pass exactly one of `--check` and `--write`. Pass files or directories as litera
 - It processes files in lexicographic order of their paths.
 - If a path doesn't exist, Blitz-MD reports it and exits before processing any file. An error on one file is reported, and the remaining files are still processed.
 - A file that contains a NUL byte is an error and is left unchanged.
+
+### Excluding files
+
+Add `--exclude` after the input paths to skip files and directories. It takes one or more values, separated by spaces:
+
+```sh
+blitz-md --check . --exclude .venv node_modules "my folder"
+blitz-md --write docs --exclude docs/generated "build-*"
+```
+
+- `--exclude` needs at least one input path before it, and no input path may follow it, so `blitz-md --write --exclude node_modules docs` is an error. `--` can't follow it either.
+- Quote values that contain spaces and glob patterns, so the shell passes them on unchanged.
+
+A value is a literal or a glob pattern. In a pattern, `*` matches any characters except `/`, and `**` matches any characters including `/`. A `**` between two slashes can also match no directory at all, so `docs/**/generated` matches both `docs/generated` and `docs/api/v1/generated`. Every other character matches only itself, including `?`, `[`, and `{`.
+
+Whether a value contains a slash determines what it is matched against:
+
+| Value                              | Matches                                                                                                             |
+|------------------------------------|---------------------------------------------------------------------------------------------------------------------|
+| `node_modules`, `"build-*"`        | Every file or directory with a matching name, at any depth                                                          |
+| `./node_modules`, `docs/generated` | The path relative to the directory where Blitz-MD was invoked, as for input paths, not relative to the scanned path |
+| `/home/user/project/docs`          | The absolute path                                                                                                   |
+
+- A name or name pattern never matches the directory where Blitz-MD was invoked or any of its parents, so `--exclude "build-*"` still processes a project in `/home/user/build-1/project`. It matches every other directory, including in input paths outside the invocation directory.
+- Blitz-MD doesn't scan excluded directories.
+- `--exclude` takes priority over input paths, so `blitz-md --check node_modules/a.md --exclude node_modules` processes nothing.
+- An excluded path that doesn't exist matches nothing and is silently ignored.
+- A symlink is skipped if it or its target matches. Excluding a symlink by path also excludes its target, and a path pattern such as `link/*.md` also matches inside the symlink's target.
 
 ### Output
 

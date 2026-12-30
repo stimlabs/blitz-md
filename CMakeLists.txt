@@ -14,8 +14,12 @@ add_library(blitz-md-document STATIC
     src/formatting/inline.cpp)
 target_include_directories(blitz-md-document PUBLIC src)
 
+add_library(blitz-md-glob STATIC src/glob.cpp)
+target_include_directories(blitz-md-glob PUBLIC src)
+
 add_library(blitz-md-files STATIC src/files.cpp)
 target_include_directories(blitz-md-files PUBLIC src)
+target_link_libraries(blitz-md-files PRIVATE blitz-md-glob)
 
 add_library(blitz-md-cli STATIC src/cli.cpp)
 target_link_libraries(blitz-md-cli PUBLIC blitz-md-files)
@@ -31,7 +35,7 @@ if(BUILD_TESTING)
     file(GLOB_RECURSE test_sources CONFIGURE_DEPENDS "tests/*.cpp")
     list(REMOVE_ITEM test_sources "${runner_fixture}" "${corpus_fixture}")
     add_executable(blitz-md-tests ${test_sources})
-    target_link_libraries(blitz-md-tests PRIVATE blitz-md-cli blitz-md-files blitz-md-document)
+    target_link_libraries(blitz-md-tests PRIVATE blitz-md-cli blitz-md-files blitz-md-glob blitz-md-document)
     target_include_directories(blitz-md-tests PRIVATE tests)
     target_compile_definitions(blitz-md-tests PRIVATE
         BLITZ_MD_CORPUS_PATH="${corpus_path}")

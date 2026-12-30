@@ -4,7 +4,8 @@
 
 - `src/main.cpp` forwards arguments and streams to the CLI.
 - `src/cli.cpp` parses arguments, checks or rewrites each file, reports results, and determines the exit code.
-- `src/files.cpp` discovers Markdown files and handles reads and writes.
+- `src/files.cpp` discovers Markdown files, skipping exclusions, and handles reads and writes.
+- `src/glob.cpp` matches a glob pattern against a string without accessing the filesystem. `--exclude` uses it.
 - `src/format.cpp` matches and formats one document. The executable passes it to the CLI as the formatter.
 - `src/matching/` contains the matching module, with block matching in `blocks.cpp` and inline matching in `inline.cpp`.
 - `src/formatting/` contains the block formatter in `blocks.cpp`, the inline formatter in `inline.cpp`, and the byte output interface.
